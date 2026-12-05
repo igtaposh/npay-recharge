@@ -24,6 +24,19 @@ nativewindConfig.resolver.resolveRequest = (context, moduleName, platform) => {
     };
   }
 
+  // Bottom Sheet 5.2.x passes web-only Reanimated dependencies on native.
+  // https://github.com/gorhom/react-native-bottom-sheet/issues/2785
+  if (
+    (platform === "android" || platform === "ios") &&
+    moduleName === "react-native-reanimated" &&
+    /[/\\]node_modules[/\\]@gorhom[/\\]bottom-sheet[/\\]/.test(context.originModulePath)
+  ) {
+    return {
+      type: "sourceFile",
+      filePath: require.resolve("./compat/bottom-sheet-reanimated.native"),
+    };
+  }
+
   return resolveRequest(context, moduleName, platform);
 };
 

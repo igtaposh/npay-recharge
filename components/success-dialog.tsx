@@ -42,7 +42,9 @@ export function SuccessDialog({
             onPress={onClose}
             className="mt-6 min-h-[52px] items-center justify-center rounded-[16px] bg-green"
           >
-            <Text className="text-base font-bold text-white">{buttonLabel}</Text>
+            <Text className="text-base font-bold text-white">
+              {buttonLabel}
+            </Text>
           </Pressable>
         </Pressable>
       </Pressable>

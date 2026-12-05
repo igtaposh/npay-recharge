@@ -9,23 +9,13 @@ import {
   ScrollView,
   Text,
   View,
-  type ImageSourcePropType,
 } from "react-native";
 import { Card, Page, PageHeading } from "../../components/ui";
-import {
-  companyContact,
-  helpFaqs,
-  teamContacts,
-  type TeamContact,
-  type TeamContactId,
-} from "../../data/help";
+import { useRetailerData } from "../../hooks/use-retailer-data";
 
-const teamPhotos: Record<TeamContactId, ImageSourcePropType> = {
-  founder: require("../../assets/team/atiar-ali.jpg"),
-  distributor: require("../../assets/team/distributor.jpg"),
-  drm: require("../../assets/team/drm.jpg"),
-  arm: require("../../assets/team/arm.jpg"),
-};
+type TeamContact = { id: string; name: string; role: string; role_full: string; phone: string; whatsapp: string; image_url?: string };
+type CompanyContact = { id: string; head_office: string; email: string; phone: string; whatsapp: string; work_hours: string };
+type Faq = { id: string; question: string; answer: string };
 
 function digitsOnly(value: string) {
   return value.replace(/\D/g, "");
@@ -45,11 +35,11 @@ function TeamCard({ member }: { member: TeamContact }) {
     <View className="min-h-[238px] w-[236px] gap-3.5 rounded-xl border border-gray-300 bg-white p-4">
       <View className="flex-row items-center gap-3">
         <View className="h-14 w-14 overflow-hidden rounded-[18px] border border-line bg-[#EEF4FF]">
-          <Image
+          {member.image_url ? <Image
             accessibilityLabel={`${member.name} photo`}
-            source={teamPhotos[member.id]}
+            source={{ uri: member.image_url }}
             style={{ width: "100%", height: "100%", resizeMode: "cover" }}
-          />
+          /> : null}
         </View>
         <View className="min-h-[58px] flex-1 justify-center gap-0.5">
           <Text className="text-[10px] font-extrabold uppercase tracking-[0.7px] text-green">
@@ -65,7 +55,7 @@ function TeamCard({ member }: { member: TeamContact }) {
             numberOfLines={2}
             className="text-[10px] leading-3.5 text-muted"
           >
-            {member.roleFull}
+            {member.role_full}
           </Text>
         </View>
       </View>
@@ -175,6 +165,10 @@ function CompanyContactRow({
 }
 
 export default function HelpScreen() {
+  const team = useRetailerData<TeamContact[]>("team-contacts");
+  const company = useRetailerData<CompanyContact[]>("company-details");
+  const faqs = useRetailerData<Faq[]>("faqs");
+  const helpFaqs = faqs?.data || [];
   const [expanded, setExpanded] = useState<number | null>(null);
 
   return (
@@ -208,10 +202,11 @@ export default function HelpScreen() {
           contentContainerStyle={{ gap: 12, paddingRight: 4, paddingBottom: 2 }}
           style={{ flexGrow: 0 }}
         >
-          {teamContacts.map((member) => (
+          {team?.data?.map((member) => (
             <TeamCard key={member.id} member={member} />
           ))}
         </ScrollView>
+        {!team?.data?.length ? <Text className="text-muted">{team?.error || (team ? "No team contacts listed." : "Loading contacts…")}</Text> : null}
       </View>
 
       <View className="gap-3">
@@ -223,13 +218,14 @@ export default function HelpScreen() {
             For account, recharge or partnership help.
           </Text>
         </View>
-        <Card className="gap-0 p-4">
+        {company?.data?.map((companyContact) => (
+        <Card key={companyContact.id} className="gap-0 p-4">
           <CompanyContactRow
             icon={
               <MaterialIcons name="location-on" size={20} color="#0550DD" />
             }
             label="Head office"
-            value={companyContact.headOffice}
+            value={companyContact.head_office}
           />
           <CompanyContactRow
             icon={<MaterialIcons name="mail" size={20} color="#0550DD" />}
@@ -256,10 +252,12 @@ export default function HelpScreen() {
           <CompanyContactRow
             icon={<MaterialIcons name="schedule" size={20} color="#0550DD" />}
             label="Support hours"
-            value={companyContact.hours}
+            value={companyContact.work_hours}
             last
           />
         </Card>
+        ))}
+        {!company?.data?.length ? <Text className="text-muted">{company?.error || (company ? "No company contacts listed." : "Loading company details…")}</Text> : null}
       </View>
 
       <View className="gap-3">
@@ -272,11 +270,12 @@ export default function HelpScreen() {
           </Text>
         </View>
         <View className="rounded-xl border border-gray-300 bg-white px-4">
+          {!helpFaqs.length ? <Text className="py-4 text-muted">{faqs?.error || (faqs ? "No FAQs published." : "Loading FAQs…")}</Text> : null}
           {helpFaqs.map((faq, index) => {
             const isExpanded = expanded === index;
             return (
               <Pressable
-                key={faq.question}
+                key={faq.id}
                 accessibilityRole="button"
                 accessibilityState={{ expanded: isExpanded }}
                 onPress={() =>
@@ -303,9 +302,6 @@ export default function HelpScreen() {
         </View>
       </View>
 
-      <Text className="text-center text-xs text-muted">
-        Team contacts and company details are for demonstration only.
-      </Text>
     </Page>
   );
 }

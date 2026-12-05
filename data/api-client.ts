@@ -9,54 +9,59 @@ export class ApiError extends Error {
 export type Envelope<T> = {
   success: boolean;
   msg?: string;
+  message?: string;
+  encrypted_email?: string;
   data: T;
-  demo?: boolean;
 };
-type Tokens = { access_token: string; refresh_token: string };
-type Storage = {
-  read: () => Promise<string | null>;
-  write: (value: string | null) => Promise<void>;
+const routes = {
+  GET: /^(?:profile|wallet(?:\/ledger)?|transactions(?:\/[a-f0-9-]+)?|commissions(?:\/history)?|operators|circles|plans|faqs|privacy-policies|company-details|team-contacts|developer-details|profile-update-requests(?:\/[a-f0-9-]+)?)$/i,
+  POST: /^(?:login|logout|forgot-password|verify-reset-otp|reset-password|transactions|password|change-email|send-email-otp|verify-email-otp|send-phone-otp|verify-phone-otp|profile-update-requests)$/,
 };
 
-export function createApiClient(baseURL: string, storage: Storage) {
-  let accessToken: string | null = null;
-  let generation = 0;
-  let refreshing: Promise<void> | null = null;
+export function createApiClient(baseURL: string) {
   const listeners = new Set<() => void>();
-  let storageQueue: Promise<void> = Promise.resolve();
-  const persist = (value: string | null, version: number) => {
-    const write = storageQueue
-      .catch(() => {})
-      .then(async () => {
-        if (version === generation) await storage.write(value);
-      });
-    storageQueue = write;
-    return write;
-  };
-  const clear = async () => {
-    const version = ++generation;
-    accessToken = null;
-    listeners.forEach((listener) => listener());
-    await persist(null, version);
-  };
-  const raw = async <T>(
+  const clear = () => listeners.forEach((listener) => listener());
+
+  const request = async <T>(
     path: string,
     body?: unknown,
-    method = "GET",
-    headers: Record<string, string> = {},
+    options: { method?: string; public?: boolean } = {},
   ): Promise<Envelope<T>> => {
     if (!baseURL) throw new ApiError(0, "The API address is not configured.");
+    const method = options.method || (body === undefined ? "GET" : "POST");
+    const [route] = path.split("?");
+    if (
+      (method !== "GET" && method !== "POST") ||
+      !routes[method].test(route)
+    ) {
+      throw new ApiError(
+        0,
+        "This feature is currently unavailable through the retailer API.",
+      );
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     let response: Response;
+    let json: Envelope<T>;
     try {
       response = await fetch(`${baseURL.replace(/\/$/, "")}/${path}`, {
         method,
-        headers: { "Content-Type": "application/json", ...headers },
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: controller.signal,
       });
-    } catch {
+      try {
+        json = await response.json();
+      } catch {
+        throw new ApiError(
+          response.status,
+          "The server returned an invalid response.",
+        );
+      }
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
       throw new ApiError(
         0,
         "Cannot reach the server. Check your connection and API address.",
@@ -64,99 +69,19 @@ export function createApiClient(baseURL: string, storage: Storage) {
     } finally {
       clearTimeout(timer);
     }
-    let json: Envelope<T>;
-    try {
-      json = await response.json();
-    } catch {
+    if (!response.ok || !json.success) {
+      if (response.status === 401 && !options.public) clear();
       throw new ApiError(
         response.status,
-        "The server returned an invalid response.",
+        json.message || json.msg || "Request failed. Please try again.",
       );
     }
-    if (!response.ok || !json.success)
-      throw new ApiError(
-        response.status,
-        json.msg || "Request failed. Please try again.",
-      );
     return json;
   };
-  const accept = async (tokens: Tokens, expected?: number) => {
-    const version = expected === undefined ? ++generation : expected;
-    if (version !== generation)
-      throw new ApiError(401, "Session changed. Please sign in again.");
-    await persist(tokens.refresh_token, version);
-    if (version !== generation)
-      throw new ApiError(401, "Session changed. Please sign in again.");
-    accessToken = tokens.access_token;
-  };
-  const refresh = () => {
-    if (refreshing) return refreshing;
-    const expected = generation;
-    refreshing = (async () => {
-      const token = await storage.read();
-      if (!token) throw new ApiError(401, "Please sign in.");
-      try {
-        const result = await raw<Tokens>(
-          "refresh",
-          { refresh_token: token },
-          "POST",
-        );
-        await accept(result.data, expected);
-      } catch (error) {
-        if (
-          error instanceof ApiError &&
-          error.status === 401 &&
-          expected === generation
-        )
-          await clear();
-        throw error;
-      }
-    })().finally(() => {
-      refreshing = null;
-    });
-    return refreshing;
-  };
-  const request = async <T>(
-    path: string,
-    body?: unknown,
-    options: { method?: string; public?: boolean; key?: string } = {},
-  ): Promise<Envelope<T>> => {
-    if (!options.public && !accessToken) await refresh();
-    const send = () =>
-      raw<T>(
-        path,
-        body,
-        options.method || (body === undefined ? "GET" : "POST"),
-        {
-          ...(!options.public && accessToken
-            ? { Authorization: `Bearer ${accessToken}` }
-            : {}),
-          ...(options.key ? { "Idempotency-Key": options.key } : {}),
-        },
-      );
-    try {
-      return await send();
-    } catch (error) {
-      if (
-        !options.public &&
-        error instanceof ApiError &&
-        error.status === 401 &&
-        /^Invalid or expired token|^Invalid session|^Session expired|^Account or session|^Account credentials changed/i.test(
-          error.message,
-        )
-      ) {
-        await refresh();
-        return send();
-      }
-      throw error;
-    }
-  };
+
   return {
     request,
-    refresh,
     clear,
-    accept,
-    hasStoredSession: async () => Boolean(await storage.read()),
     onSignedOut: (listener: () => void) => {
       listeners.add(listener);
       return () => {

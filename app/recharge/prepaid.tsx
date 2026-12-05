@@ -1,7 +1,7 @@
 import CustomBottomSheet from "@/components/customBottomSheet";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   Alert,
   Image,
@@ -14,60 +14,15 @@ import {
 import ContactPicker from "../../components/contactPicker";
 import { Button, Card, Page, PageHeading } from "../../components/ui";
 
-type Operator = {
-  id: string;
-  name: string;
-  logo: ImageSourcePropType;
+import type { ApiCircle, ApiOperator } from "../../data/api-types";
+import { useRetailerData } from "../../hooks/use-retailer-data";
+
+const operatorLogos: Record<string, ImageSourcePropType | undefined> = {
+  jio: require("../../assets/company-logos/jio.png"),
+  airtel: require("../../assets/company-logos/airtel.png"),
+  vi: require("../../assets/company-logos/vi.png"),
+  bsnl: require("../../assets/company-logos/bsnl.png"),
 };
-
-const operators: Operator[] = [
-  {
-    id: "jio",
-    name: "Jio",
-    logo: require("../../assets/company-logos/jio.png"),
-  },
-  {
-    id: "airtel",
-    name: "Airtel",
-    logo: require("../../assets/company-logos/airtel.png"),
-  },
-  {
-    id: "vi",
-    name: "Vi",
-    logo: require("../../assets/company-logos/vi.png"),
-  },
-  {
-    id: "bsnl",
-    name: "BSNL",
-    logo: require("../../assets/company-logos/bsnl.png"),
-  },
-];
-
-const circles = [
-  "Andhra Pradesh",
-  "Assam",
-  "Bihar & Jharkhand",
-  "Chennai",
-  "Delhi",
-  "Gujarat",
-  "Haryana",
-  "Himachal Pradesh",
-  "Jammu & Kashmir",
-  "Karnataka",
-  "Kerala",
-  "Kolkata",
-  "Madhya Pradesh & Chhattisgarh",
-  "Maharashtra & Goa",
-  "Mumbai",
-  "North East",
-  "Odisha",
-  "Punjab",
-  "Rajasthan",
-  "Tamil Nadu",
-  "Uttar Pradesh East",
-  "Uttar Pradesh West",
-  "West Bengal",
-] as const;
 
 export default function PrepaidScreen() {
   const router = useRouter();
@@ -84,17 +39,18 @@ export default function PrepaidScreen() {
   const paramAmount = typeof params.amount === "string" ? params.amount : "";
   const paramCircle =
     typeof params.circle === "string" ? params.circle : "West Bengal";
-  const paramOperatorId =
-    typeof params.operator === "string" ? params.operator : operators[0].id;
-
-  const initialOperator = useMemo(
-    () => operators.find((item) => item.id === paramOperatorId) ?? operators[0],
-    [paramOperatorId],
-  );
-
+  const operatorList = useRetailerData<ApiOperator[]>("operators?service=prepaid");
+  const circleList = useRetailerData<ApiCircle[]>("circles");
+  const operators = operatorList?.data || [];
+  const circles = circleList?.data || [];
+  const paramOperatorId = params.operator || "jio";
   const [phone, setPhone] = useState(paramPhone);
-  const [selectedOperator, setSelectedOperator] = useState(initialOperator);
-  const [selectedCircle, setSelectedCircle] = useState(paramCircle);
+  const [operatorCode, setOperatorCode] = useState(paramOperatorId);
+  const [circleName, setCircleName] = useState(paramCircle);
+  const selectedOperator = operators.find((operator) => operator.code === operatorCode) || operators[0];
+  const selectedCircle = circles.find((circle) => circle.name === circleName || circle.code === circleName) || circles[0];
+  const operatorName = selectedOperator?.name || "Select operator";
+  const circleLabel = selectedCircle?.name || "Select circle";
   const [circleSelectorOpen, setCircleSelectorOpen] = useState(false);
   const [circleQuery, setCircleQuery] = useState("");
 
@@ -111,10 +67,8 @@ export default function PrepaidScreen() {
   if (appliedReturnKey !== lastAppliedReturnKey) {
     setLastAppliedReturnKey(appliedReturnKey);
     if (paramPhone) setPhone(paramPhone);
-    if (paramAmount) {
-    }
-    setSelectedCircle(paramCircle);
-    setSelectedOperator(initialOperator);
+    setCircleName(paramCircle);
+    setOperatorCode(paramOperatorId);
   }
   const selectContactPhone = (value: string) => {
     const digits = value.replace(/\D/g, "");
@@ -171,14 +125,19 @@ export default function PrepaidScreen() {
       return;
     }
 
+    if (!selectedOperator || !selectedCircle) {
+      setError({ name: "catalog", msg: "Choose an available operator and circle." });
+      return;
+    }
+
     setError({ name: "", msg: "" });
     router.push({
       pathname: "/recharge/plans",
       params: {
         phone: phone.trim(),
-        operator: selectedOperator.id,
-        operatorName: selectedOperator.name,
-        circle: selectedCircle,
+        operator: selectedOperator.code,
+        operatorName: operatorName,
+        circle: selectedCircle.name,
       },
     });
   };
@@ -198,10 +157,14 @@ export default function PrepaidScreen() {
         title="Prepaid"
         subtitle="Top up your number in just a few taps."
       />
+      {operatorList?.error || circleList?.error || error.name === "catalog" ? (
+        <Text className="text-danger">{operatorList?.error || circleList?.error || error.msg}</Text>
+      ) : null}
+
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Selected operator: ${selectedOperator.name} Prepaid, ${selectedCircle} circle. Tap to change.`}
+        accessibilityLabel={`Selected operator: ${operatorName} Prepaid, ${circleLabel} circle. Tap to change.`}
         onPress={() => {
           setCircleSelectorOpen(false);
           setCircleQuery("");
@@ -211,8 +174,8 @@ export default function PrepaidScreen() {
         <Card className="flex-row items-center gap-3.5 p-4">
           <View className="h-12 w-12 items-center justify-center rounded-2xl border border-line bg-white">
             <Image
-              accessibilityLabel={`${selectedOperator.name} logo`}
-              source={selectedOperator.logo}
+              accessibilityLabel={`${operatorName} logo`}
+              source={selectedOperator && operatorLogos[selectedOperator.code]}
               style={{ width: 34, height: 34, resizeMode: "contain" }}
             />
           </View>
@@ -221,10 +184,10 @@ export default function PrepaidScreen() {
               Selected operator
             </Text>
             <Text className="text-base font-extrabold text-ink">
-              {selectedOperator.name} Prepaid
+              {operatorName} Prepaid
             </Text>
             <Text className="text-xs font-medium text-muted">
-              {selectedCircle} circle
+              {circleLabel} circle
             </Text>
           </View>
           <MaterialIcons name="keyboard-arrow-down" size={22} color="#68788F" />
@@ -292,7 +255,7 @@ export default function PrepaidScreen() {
             <View className="gap-2">
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Recharge circle: ${selectedCircle}`}
+                accessibilityLabel={`Recharge circle: ${circleLabel}`}
                 accessibilityState={{ expanded: circleSelectorOpen }}
                 onPress={() => setCircleSelectorOpen((open) => !open)}
                 className="min-h-17 flex-row items-center gap-5 rounded-xl border border-gray-300 bg-white px-3.5 py-3"
@@ -305,7 +268,7 @@ export default function PrepaidScreen() {
                     Selected circle
                   </Text>
                   <Text className="text-md font-bold text-ink">
-                    {selectedCircle}
+                    {circleLabel}
                   </Text>
                 </View>
                 <View className="rounded-full bg-[#F1F5FB] px-3 py-1.5">
@@ -341,20 +304,20 @@ export default function PrepaidScreen() {
                   <View className="gap-2">
                     {circles
                       .filter((circle) =>
-                        circle
+                        circle.name
                           .toLowerCase()
                           .includes(circleQuery.trim().toLowerCase()),
                       )
                       .map((circle) => {
-                        const isSelected = selectedCircle === circle;
+                        const isSelected = selectedCircle?.id === circle.id;
 
                         return (
                           <Pressable
-                            key={circle}
+                            key={circle.id}
                             accessibilityRole="button"
                             accessibilityState={{ selected: isSelected }}
                             onPress={() => {
-                              setSelectedCircle(circle);
+                              setCircleName(circle.name);
                               setCircleSelectorOpen(false);
                               setCircleQuery("");
                             }}
@@ -369,7 +332,7 @@ export default function PrepaidScreen() {
                                 isSelected ? "text-green" : "text-ink"
                               }`}
                             >
-                              {circle}
+                              {circle.name}
                             </Text>
                             <View
                               className={`h-5.5 w-5.5 items-center justify-center rounded-full border-[1.5px] ${
@@ -387,7 +350,7 @@ export default function PrepaidScreen() {
 
                   {circles.every(
                     (circle) =>
-                      !circle
+                      !circle.name
                         .toLowerCase()
                         .includes(circleQuery.trim().toLowerCase()),
                   ) ? (
@@ -401,7 +364,7 @@ export default function PrepaidScreen() {
 
             <View className="gap-2.5">
               {operators.map((operator) => {
-                const isSelected = selectedOperator.id === operator.id;
+                const isSelected = selectedOperator?.id === operator.id;
 
                 return (
                   <Pressable
@@ -410,7 +373,7 @@ export default function PrepaidScreen() {
                     accessibilityLabel={`${operator.name} prepaid operator`}
                     accessibilityState={{ selected: isSelected }}
                     onPress={() => {
-                      setSelectedOperator(operator);
+                      setOperatorCode(operator.code);
                       setSheetVisible(false);
                       setCircleSelectorOpen(false);
                       setCircleQuery("");
@@ -424,7 +387,7 @@ export default function PrepaidScreen() {
                     <View className="h-12 w-12 items-center justify-center rounded-xl border border-gray-300 bg-white">
                       <Image
                         accessibilityLabel={`${operator.name} logo`}
-                        source={operator.logo}
+                        source={operatorLogos[operator.code]}
                         style={{ width: 34, height: 34, resizeMode: "contain" }}
                       />
                     </View>

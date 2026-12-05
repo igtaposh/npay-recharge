@@ -98,7 +98,7 @@ export default function SettingsScreen() {
         accessibilityLabel="Log in or switch account"
         onPress={() => {
           void signOut().catch((error) =>
-            Alert.alert("Signed out", errorMessage(error)),
+            Alert.alert("Could not sign out", errorMessage(error)),
           );
         }}
         className="mt-1 flex-row items-center gap-3.5 rounded-xl border border-gray-300 bg-white p-4"

@@ -31,7 +31,7 @@ export default function RootLayout() {
 }
 
 function AppRoutes() {
-  const { account, ready, demo, connectionError } = useRecharge();
+  const { account, ready } = useRecharge();
   if (!ready) return <AppStartupSkeleton />;
   return (
     <View style={{ flex: 1 }}>
@@ -47,7 +47,6 @@ function AppRoutes() {
           <Stack.Screen name="privacy" />
           <Stack.Screen name="commissions" />
           <Stack.Screen name="developer" />
-          <Stack.Screen name="wallet" />
           <Stack.Screen name="recharge" />
           <Stack.Screen name="transaction/[id]" />
         </Stack.Protected>

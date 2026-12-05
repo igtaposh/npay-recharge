@@ -1,12 +1,16 @@
-import { useRouter } from "expo-router";
-import { Pressable, Text, View } from "react-native";
+import { useState } from "react";
+import { Text, View } from "react-native";
 import { useRecharge } from "../../components/recharge-context";
-import { TransactionRow } from "../../components/transaction-row";
-import { Card, Page, PageHeading } from "../../components/ui";
+import { Button, Card, Page, PageHeading } from "../../components/ui";
+
+import { useRetailerData } from "../../hooks/use-retailer-data";
+
+type LedgerEntry = { id: string; type: string; purpose: string; description: string; amount: string; closing_balance: string; created_at: string };
 
 export default function WalletScreen() {
-  const router = useRouter();
-  const { balance, transactions, refreshedAt } = useRecharge();
+  const { balance, refreshedAt, connectionError } = useRecharge();
+  const [page, setPage] = useState(1);
+  const ledger = useRetailerData<LedgerEntry[]>(`wallet/ledger?page=${page}`);
 
   return (
     <Page>
@@ -31,66 +35,23 @@ export default function WalletScreen() {
             <Text className="text-[22px] font-bold text-white">₹</Text>
           </View>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push("/wallet/add")}
-          className="self-start rounded-[14px] bg-white px-4 py-3"
-        >
-          <Text className="text-sm font-extrabold text-[#0550DD]">
-            ＋ Add money
-          </Text>
-        </Pressable>
         <View className="absolute -bottom-16 -right-12 h-44 w-44 rounded-full border-[26px] border-white/10" />
       </View>
 
-      <View className="flex-row gap-3">
-        <Card className="flex-1 gap-1.5 p-4">
-          <Text className="text-[11px] font-extrabold tracking-[0.5px] text-muted">
-            TRANSACTIONS
-          </Text>
-          <Text className="text-2xl font-extrabold text-ink">
-            {transactions.length}
-          </Text>
-          <Text className="text-xs text-muted">in this session</Text>
-        </Card>
-        <Card className="flex-1 gap-1.5 p-4">
-          <Text className="text-[11px] font-extrabold tracking-[0.5px] text-muted">
-            TOTAL SPENT
-          </Text>
-          <Text className="text-2xl font-extrabold text-ink">
-            ₹
-            {transactions
-              .reduce((sum, item) => sum + item.amount, 0)
-              .toLocaleString("en-IN")}
-          </Text>
-          <Text className="text-xs text-muted">demo activity</Text>
-        </Card>
-      </View>
-
-      <View className="flex-row items-center justify-between">
-        <Text className="text-xl font-extrabold text-ink">Recent activity</Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push("/(tabs)/history")}
-          hitSlop={8}
-        >
-          <Text className="text-sm font-bold text-green">See all</Text>
-        </Pressable>
-      </View>
-      <View className="rounded-xl border border-gray-300 bg-white px-4">
-        {transactions.length ? (
-          transactions.map((transaction) => (
-            <TransactionRow key={transaction.id} transaction={transaction} />
-          ))
-        ) : (
-          <Text className="py-6 text-sm text-muted">
-            Your wallet activity will show up here.
-          </Text>
-        )}
-      </View>
-      <Text className="text-center text-[11px] text-muted">
-        © 2026 nPay · Developed by Taposh
-      </Text>
+      {connectionError ? <Text className="text-danger">{connectionError}</Text> : null}
+      <Card className="gap-4 p-4">
+        <Text className="text-xl font-extrabold text-ink">Wallet activity</Text>
+        {ledger?.data?.map((row) => (
+          <View key={row.id} className="gap-1 border-b border-line pb-3">
+            <Text className="font-bold text-ink">{row.description || row.purpose.replaceAll("_", " ")}</Text>
+            <Text className="text-muted">{row.type} · ₹{row.amount} · {new Date(row.created_at).toLocaleDateString()}</Text>
+            <Text className="text-muted">Closing balance ₹{row.closing_balance}</Text>
+          </View>
+        ))}
+        {!ledger?.data?.length ? <Text className="text-muted">{ledger?.error || (ledger ? "No wallet activity on this page." : "Loading wallet activity…")}</Text> : null}
+        {page > 1 ? <Button label="Previous page" onPress={() => setPage(page - 1)} /> : null}
+        {ledger?.data?.length === 25 ? <Button label="Next page" onPress={() => setPage(page + 1)} /> : null}
+      </Card>
     </Page>
   );
 }

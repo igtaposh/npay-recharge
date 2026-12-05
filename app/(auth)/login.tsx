@@ -1,22 +1,17 @@
-import { api, errorMessage } from "../../data/api";
+import { errorMessage } from "../../data/api";
 import { useRecharge } from "../../components/recharge-context";
-import CustomBottomSheet from "@/components/customBottomSheet";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { Button, Field, Page } from "../../components/ui";
 
 export default function LoginScreen() {
   const router = useRouter();
   const { signIn, connectionError } = useRecharge();
   const [busy, setBusy] = useState(false);
-  const [visible, setVisible] = useState(false);
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
-  const [partnerName, setPartnerName] = useState("");
-  const [shopAddress, setShopAddress] = useState("");
-  const [partnerPhone, setPartnerPhone] = useState("");
   const [error, setError] = useState({
     name: "",
     msg: "",
@@ -24,26 +19,13 @@ export default function LoginScreen() {
 
   async function submit() {
     if (busy) return;
-    if (!/^[6-9][0-9]{9}$/.test(phone.trim())) { setError({name:"phone",msg:"Enter a valid 10-digit mobile number."}); return; }
-    if (password.length < 8) { setError({name:"password",msg:"Use at least 8 characters."}); return; }
+    if (!/^[6-9]\d{9}$/.test(phone)) { setError({name:"phone",msg:"Enter a valid 10-digit Indian mobile number."}); return; }
+    if (!password) { setError({name:"password",msg:"Enter your password."}); return; }
     setBusy(true); setError({name:"",msg:""});
-    try { await signIn(phone.trim(), password); }
+    try { await signIn(phone, password); }
     catch (error) { setError({name:"api",msg:errorMessage(error)}); }
     finally { setBusy(false); }
   }
-  const onSubmitIntrest = async () => {
-    if (busy) return;
-    if (!partnerName.trim()) { setError({name:"partnerName",msg:"Enter your name."}); return; }
-    if (!shopAddress.trim()) { setError({name:"shopAddress",msg:"Enter your shop address."}); return; }
-    if (!/^[6-9][0-9]{9}$/.test(partnerPhone.trim())) { setError({name:"partnerPhone",msg:"Enter a valid phone number."}); return; }
-    setBusy(true); setError({name:"",msg:""});
-    try {
-      await api.request("interests", {name:partnerName.trim(),shop_address:shopAddress.trim(),phone:partnerPhone.trim()}, {public:true});
-      setVisible(false); setPartnerName(""); setShopAddress(""); setPartnerPhone("");
-      Alert.alert("Interest submitted", "Our team will contact you to complete retailer onboarding.");
-    } catch (error) { setError({name:"api",msg:errorMessage(error)}); }
-    finally { setBusy(false); }
-  };
 
   return (
     <>
@@ -96,12 +78,12 @@ export default function LoginScreen() {
               setPhone(value.replace(/\D/g, "").slice(0, 10));
               if (error.name === "phone") setError({ name: "", msg: "" });
             }}
-            placeholder="Mobile/User ID"
+            placeholder="Mobile number"
             keyboardType="phone-pad"
             error={error.name === "phone" ? error.msg : undefined}
           />
           <Field
-            maxLength={64}
+            maxLength={72}
             value={password}
             onChangeText={(value) => {
               setPassword(value);
@@ -129,104 +111,7 @@ export default function LoginScreen() {
           By signing in, you agree to NPay&apos;s Terms &amp; Conditions and
           Privacy Policy.
         </Text>
-        <View className="flex items-center justify-center">
-          <Text className="text-sm text-muted">
-            Don&apos;t have any account?
-          </Text>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Register as an nPay recharge partner"
-            hitSlop={12}
-            onPress={() => setVisible(true)}
-          >
-            <Text className="text-sm font-medium text-green ">
-              Register as an nPay recharge partner
-            </Text>
-          </Pressable>
-        </View>
       </Page>
-      <CustomBottomSheet
-        visible={visible}
-        onClose={() => setVisible(false)}
-        snapPoints={["70%", "85%"]}
-      >
-        <View className="gap-4 px-1 pt-1">
-          <View className="items-center gap-3">
-            <View className="relative h-14 w-14 items-center justify-center rounded-[18px] bg-green-light">
-              <MaterialIcons
-                name="sentiment-dissatisfied"
-                size={34}
-                color="#1761DF"
-              />
-              <View className="absolute -bottom-1 -right-1 h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[#FFF2DE]">
-                <MaterialIcons name="favorite" size={11} color="#E6A52E" />
-              </View>
-            </View>
-            <View className="items-center gap-2">
-              <Text className="text-center text-xl font-extrabold text-ink">
-                Interested in Becoming a Retailer?
-              </Text>
-              <Text className="text-center text-sm leading-5 text-muted">
-                We&apos;d love to have you join our retailer network! Simply
-                fill out the form with your details and submit your interest.
-                Our team will contact you soon to discuss the next steps and
-                help you get started.
-              </Text>
-              <Text className="text-center text-base font-extrabold text-green">
-                Join us and grow your business with NPAY!
-              </Text>
-            </View>
-          </View>
-
-          <View className="gap-3.5">
-            <Text className="text-sm font-bold text-ink">Your details</Text>
-            <Field
-              maxLength={100}
-              value={partnerName}
-              onChangeText={setPartnerName}
-              keyboardType="default"
-              placeholder="Your name"
-              error={error.name === "partnerName" ? error.msg : undefined}
-            />
-            <Field
-              maxLength={200}
-              value={shopAddress}
-              onChangeText={setShopAddress}
-              keyboardType="default"
-              placeholder="Shop address"
-              error={error.name === "shopAddress" ? error.msg : undefined}
-            />
-            <Field
-              maxLength={10}
-              value={partnerPhone}
-              onChangeText={(value) =>
-                setPartnerPhone(value.replace(/\D/g, "").slice(0, 10))
-              }
-              keyboardType="phone-pad"
-              placeholder="Contact number"
-              error={error.name === "partnerPhone" ? error.msg : undefined}
-            />
-          </View>
-
-          <View className="gap-3">
-            <View className="flex-row items-start gap-2.5 rounded-2xl border border-line bg-[#F8FAFD] px-3.5 py-3">
-              <MaterialIcons
-                name="info-outline"
-                size={20}
-                color="#68788F"
-                style={{ marginTop: 1 }}
-              />
-              <Text className="flex-1 text-sm leading-[18px] text-muted">
-                Your details will be saved securely, and your nearest
-                distributor will contact you as soon as possible.
-              </Text>
-            </View>
-            {error.name === "api" ? <Text className="text-sm text-danger">{error.msg}</Text> : null}
-            <Button label={busy ? "Submitting…" : "Submit interest"} disabled={busy} onPress={onSubmitIntrest} />
-          </View>
-        </View>
-      </CustomBottomSheet>
     </>
   );
 }

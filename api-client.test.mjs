@@ -14,169 +14,72 @@ const source = ts.transpileModule(
 const { createApiClient } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 );
-const reply = (status, data, msg) =>
-  new Response(JSON.stringify({ success: status < 400, data, msg }), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-test("refresh is shared across concurrent requests and uses the rotated bearer token", async () => {
+function mockApi(t) {
   const original = globalThis.fetch;
-  let stored = "initial";
-  let refreshes = 0;
-  const headers = [];
-  globalThis.fetch = async (url, options) => {
-    if (url.endsWith("/refresh")) {
-      refreshes++;
-      await new Promise((r) => setTimeout(r, 10));
-      return reply(200, {
-        access_token: "rotated",
-        refresh_token: "new-refresh",
-      });
-    }
-    headers.push(options.headers.Authorization);
-    return reply(200, { id: "account" });
+  const calls = [];
+  const responses = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return responses.shift();
   };
-  try {
-    const api = createApiClient("http://example.test", {
-      read: async () => stored,
-      write: async (v) => {
-        stored = v;
-      },
-    });
-    await Promise.all([api.request("profile"), api.request("wallet")]);
-    assert.equal(refreshes, 1);
-    assert.equal(stored, "new-refresh");
-    assert.deepEqual(headers, ["Bearer rotated", "Bearer rotated"]);
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("incorrect M-PIN does not refresh or destroy a valid session", async () => {
-  const original = globalThis.fetch;
-  let stored = null;
-  let requests = 0;
-  globalThis.fetch = async () => {
-    requests++;
-    return reply(401, null, "Incorrect M-PIN.");
-  };
-  try {
-    const api = createApiClient("http://example.test", {
-      read: async () => stored,
-      write: async (v) => {
-        stored = v;
-      },
-    });
-    await api.accept({ access_token: "access", refresh_token: "refresh" });
-    await assert.rejects(
-      api.request("recharges", { mpin: "0000" }),
-      /Incorrect M-PIN/,
-    );
-    assert.equal(requests, 1);
-    assert.equal(stored, "refresh");
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("expired-token retry preserves POST body and idempotency key", async () => {
-  const original = globalThis.fetch;
-  let stored = null;
-  const sent = [];
-  globalThis.fetch = async (url, options) => {
-    if (url.endsWith("/refresh"))
-      return reply(200, { access_token: "fresh", refresh_token: "next" });
-    sent.push(options);
-    return sent.length === 1
-      ? reply(401, null, "Invalid or expired token.")
-      : reply(200, { id: "same-payment" });
-  };
-  try {
-    const api = createApiClient("http://example.test", {
-      read: async () => stored,
-      write: async (v) => {
-        stored = v;
-      },
-    });
-    await api.accept({ access_token: "old", refresh_token: "r" });
-    await api.request(
-      "wallet/topups",
-      { amount: "100.00" },
-      { key: "stable-key" },
-    );
-    assert.equal(sent.length, 2);
-    assert.equal(sent[0].body, sent[1].body);
-    assert.equal(sent[1].headers["Idempotency-Key"], "stable-key");
-    assert.equal(sent[1].headers.Authorization, "Bearer fresh");
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("network failure preserves refresh credentials; rejected refresh clears them", async () => {
-  const original = globalThis.fetch;
-  let stored = "refresh";
-  let signedOut = 0;
-  const api = createApiClient("http://example.test", {
-    read: async () => stored,
-    write: async (v) => {
-      stored = v;
+  t.after(() => { globalThis.fetch = original; });
+  return {
+    calls,
+    reply(status, body) {
+      responses.push(new Response(JSON.stringify(body), { status }));
     },
-  });
-  api.onSignedOut(() => signedOut++);
-  try {
-    globalThis.fetch = async () => {
-      throw Error("offline");
-    };
-    await assert.rejects(api.refresh(), /Cannot reach/);
-    assert.equal(stored, "refresh");
-    globalThis.fetch = async () =>
-      reply(401, null, "Invalid or expired refresh token.");
-    await assert.rejects(api.refresh());
-    assert.equal(stored, null);
-    assert.equal(signedOut, 1);
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("a late refresh cannot replace a newly signed-in account's credentials", async () => {
-  const original = globalThis.fetch;
-  let stored = null;
-  let finish;
-  let started;
-  const waiting = new Promise((resolve) => {
-    started = resolve;
-  });
-  globalThis.fetch = async (url, options) => {
-    if (url.endsWith("/refresh")) {
-      started();
-      return new Promise((resolve) => {
-        finish = () =>
-          resolve(
-            reply(200, {
-              access_token: "old-refreshed",
-              refresh_token: "old-refresh",
-            }),
-          );
-      });
-    }
-    assert.equal(options.headers.Authorization, "Bearer new-account");
-    return reply(200, {});
   };
-  try {
-    const api = createApiClient("http://example.test", {
-      read: async () => stored,
-      write: async (v) => {
-        stored = v;
-      },
-    });
-    await api.accept({ access_token: "old", refresh_token: "old-r" });
-    const refresh = api.refresh().catch((error) => error);
-    await waiting;
-    await api.accept({ access_token: "new-account", refresh_token: "new-r" });
-    finish();
-    await refresh;
-    assert.equal(stored, "new-r");
-    await api.request("profile");
-  } finally {
-    globalThis.fetch = original;
+}
+
+test("phone login, profile and logout use the retailer session cookie", async (t) => {
+  const mock = mockApi(t);
+  mock.reply(200, { success: true, data: {} });
+  mock.reply(200, { success: true, data: { name: "Retailer" } });
+  mock.reply(200, { success: true });
+  const client = createApiClient("http://localhost:3000/api/retailer/");
+  await client.request("login", { phone: "9999900002", password: "fixture" }, { public: true });
+  assert.equal((await client.request("profile")).data.name, "Retailer");
+  await client.request("logout", {});
+  assert.deepEqual(mock.calls.map(({ url, init }) => [new URL(url).pathname, init.method, init.credentials]), [
+    ["/api/retailer/login", "POST", "include"],
+    ["/api/retailer/profile", "GET", "include"],
+    ["/api/retailer/logout", "POST", "include"],
+  ]);
+  assert.deepEqual(JSON.parse(mock.calls[0].init.body), { phone: "9999900002", password: "fixture" });
+});
+
+test("backend messages survive and only protected 401s clear the local session", async (t) => {
+  const mock = mockApi(t);
+  const client = createApiClient("http://localhost:3000/api/retailer");
+  let cleared = 0;
+  client.onSignedOut(() => { cleared++; });
+  mock.reply(401, { success: false, message: "Invalid phone number or password." });
+  await assert.rejects(client.request("login", {}, { public: true }), { status: 401, message: "Invalid phone number or password." });
+  assert.equal(cleared, 0);
+  mock.reply(403, { success: false, message: "Your phone is not verified." });
+  await assert.rejects(client.request("wallet"), { status: 403 });
+  assert.equal(cleared, 0);
+  mock.reply(401, { success: false, message: "Authentication required." });
+  await assert.rejects(client.request("profile"), { status: 401 });
+  assert.equal(cleared, 1);
+});
+
+test("retailer routes retain filters and reject unrelated or unsupported calls", async (t) => {
+  const mock = mockApi(t);
+  const client = createApiClient("http://localhost:3000/api/retailer");
+  mock.reply(200, { success: true, data: [] });
+  await client.request("wallet/ledger?page=2");
+  assert.equal(new URL(mock.calls[0].url).search, "?page=2");
+  for (const path of ["../admin", "wallet/topups", "transactions/123/gift-code", "refresh"]) {
+    await assert.rejects(client.request(path), { status: 0 });
   }
+  assert.equal(mock.calls.length, 1);
+});
+
+test("password reset uses the API's top-level verification value", async (t) => {
+  const mock = mockApi(t);
+  const client = createApiClient("http://localhost:3000/api/retailer");
+  mock.reply(200, { success: true, encrypted_email: "reset-proof" });
+  const result = await client.request("verify-reset-otp", { email: "retailer@example.test", otp: "123456" }, { public: true });
+  assert.equal(result.encrypted_email, "reset-proof");
 });

@@ -54,7 +54,7 @@ export default function GooglePlayScreen() {
     if (parsedAmount > balance) {
       setError({
         name: "amount",
-        msg: "Your wallet balance is too low. Add balance to continue.",
+        msg: "Your retailer wallet balance is too low.",
       });
       return;
     }

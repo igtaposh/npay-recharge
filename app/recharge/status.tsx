@@ -1,5 +1,5 @@
 import type { ApiTransaction } from "../../data/api-types";
-import { api, errorMessage } from "../../data/api";
+import { errorMessage } from "../../data/api";
 import { usePaymentSound } from "@/hooks/usePaymentSound";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import * as Clipboard from "expo-clipboard";
@@ -254,10 +254,7 @@ export default function RechargeStatusScreen() {
         if(!active)return;
         setLoadError("");setReceipt(transaction);setResultStatus(transaction.status);
         if(transaction.status==="Successful")playSuccessSound();
-        if(transaction.category==="google-play"&&transaction.status==="Successful"){
-          const code=await api.request<{code:string}>(`transactions/${transactionId}/gift-code`);
-          if(active)setRedeemCode(code.data.code);
-        }
+        setRedeemCode(transaction.redemption_code || "");
         await refreshBalance();
       }catch(error){if(active)setLoadError(errorMessage(error));}
       finally{if(active){cancelAnimation(spin);settle.value=withTiming(1,{duration:reduceMotion?0:380});setPhase("settled");}}

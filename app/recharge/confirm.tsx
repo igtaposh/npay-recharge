@@ -11,13 +11,10 @@ import {
   View,
   type ImageSourcePropType,
 } from "react-native";
-import { PinDots, PinPad } from "../../components/pin-pad";
 import { useRecharge } from "../../components/recharge-context";
-import { Card, Page, PageHeading } from "../../components/ui";
+import { Button, Card, Page, PageHeading } from "../../components/ui";
 import { providerInitials } from "../../data/dth";
 import { prepaidPlans } from "../../data/prepaid-plans";
-
-const PIN_LENGTH = 4;
 
 const operatorLogos: Record<string, ImageSourcePropType> = {
   jio: require("../../assets/company-logos/jio.png"),
@@ -67,6 +64,7 @@ export default function ConfirmRechargeScreen() {
     operator?: string;
     operatorName?: string;
     circle?: string;
+    circleCode?: string;
     amount?: string;
     planId?: string;
     planData?: string;
@@ -125,43 +123,33 @@ export default function ConfirmRechargeScreen() {
       : service === "google-play"
         ? require("../../assets/company-logos/google-play.png")
         : operatorLogo;
-  const [pin, setPin] = useState("");
-  const [pinError, setPinError] = useState("");
-
-  function appendDigit(digit: string) {
-    if (pin.length >= PIN_LENGTH) return;
-    setPinError("");
-    setPin((current) => `${current}${digit}`);
-  }
-
-  function removeDigit() {
-    setPinError("");
-    setPin((current) => current.slice(0, -1));
-  }
+  const [submitError, setSubmitError] = useState("");
 
   async function completeRecharge() {
     if (busy) return;
-    if (pin.length < PIN_LENGTH) {
-      setPinError(`Enter your ${PIN_LENGTH}-digit NPay M-PIN.`);
-      return;
-    }
 
     if (!Number.isFinite(amount) || amount < 1) {
-      setPinError("Invalid recharge amount.");
+      setSubmitError("Invalid recharge amount.");
       return;
     }
 
     if (amount > balance) {
-      setPinError("Wallet balance is too low for this recharge.");
+      setSubmitError("Wallet balance is too low for this recharge.");
       return;
     }
 
-    setBusy(true);setPinError("");
+    setBusy(true);setSubmitError("");
     try {
-      const transaction=await submitRecharge({service,amount:amount.toFixed(2),mpin:pin,operator:operatorId,
-        ...(service==="prepaid"?{circle,...(/^[0-9a-f-]{36}$/i.test(planId)?{plan_id:planId}:{plan_code:planId}),recipient:phone}:service==="dth"?{recipient:subscriber}:{})},requestKey);
+      const transaction = await submitRecharge({
+        service,
+        amount: amount.toFixed(2),
+        operator: operatorId,
+        ...(service === "prepaid" && { circle: params.circleCode || circle }),
+        recipient: (service === "dth" ? subscriber : phone) || undefined,
+        email: service === "google-play" ? params.email : undefined,
+      }, requestKey);
       router.replace({pathname:"/recharge/status",params:{transactionId:transaction.id,service,phone,operator:operatorId,operatorName,circle,amount:String(amount),planId,subscriber,customerName,planName}});
-    }catch(error){setPinError(errorMessage(error));}finally{setBusy(false);}
+    }catch(error){setSubmitError(errorMessage(error));}finally{setBusy(false);}
   }
 
   return (
@@ -188,7 +176,7 @@ export default function ConfirmRechargeScreen() {
           <PageHeading
             eyebrow={serviceTitle}
             title={serviceSubtitle}
-            subtitle="Confirm the details, then enter your NPay M-PIN."
+            subtitle="Review the details before submitting your recharge."
           />
 
           <Card className="gap-0 p-4">
@@ -263,25 +251,8 @@ export default function ConfirmRechargeScreen() {
         </ScrollView>
 
         <View className="gap-3 pt-2">
-          <View className="gap-3 rounded-xl border border-gray-300 bg-white px-4 py-6">
-            <PinDots
-              length={PIN_LENGTH}
-              filled={pin.length}
-              error={Boolean(pinError)}
-            />
-            {pinError ? (
-              <Text className="text-center text-[13px] leading-5 text-danger">
-                {pinError}
-              </Text>
-            ) : null}
-          </View>
-          {busy ? <Text className="text-center text-sm text-muted">Processing your request…</Text> : null}
-          <PinPad
-            onDigit={appendDigit}
-            onBackspace={removeDigit}
-            onDone={completeRecharge}
-            doneDisabled={busy || pin.length < PIN_LENGTH}
-          />
+          {submitError ? <Text className="text-center text-sm text-danger">{submitError}</Text> : null}
+          <Button label={busy ? "Submitting…" : "Confirm recharge"} disabled={busy} onPress={completeRecharge} />
           <Text className="text-center text-[11px] leading-4.5 text-muted">
             By using this, you agree to NPay&apos;s Terms &amp; Conditions and
             Privacy Policy.

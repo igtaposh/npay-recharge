@@ -1,5 +1,4 @@
 import { api, errorMessage } from "../../data/api";
-import type { Challenge } from "../../data/api-types";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
 import { useState } from "react";
@@ -10,10 +9,8 @@ import { Button, Field, Page } from "../../components/ui";
 export default function ResetPasswordPage() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [challengeId, setChallengeId] = useState("");
   const [proof, setProof] = useState("");
-  const [demoOtp, setDemoOtp] = useState("");
-  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [otp, setOtp] = useState("");
@@ -31,16 +28,16 @@ export default function ResetPasswordPage() {
 
   const submitOTP = async () => {
     if (busy) return;
-    if (!/^[6-9][0-9]{9}$/.test(phone.trim())) {setError({name:"phone",msg:"Enter a valid phone number."});return;}
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {setError({name:"email",msg:"Enter a valid email address."});return;}
     setBusy(true); setError({name:"",msg:""});
-    try {const response=await api.request<Challenge>("password-reset/request",{phone:phone.trim()},{public:true});setChallengeId(response.data.challenge_id);setDemoOtp(response.data.demo_otp||"");setStep("verify-otp");}
+    try {await api.request("forgot-password",{email:email.trim()},{public:true});setStep("verify-otp");}
     catch(error){setError({name:"api",msg:errorMessage(error)});}finally{setBusy(false);}
   };
   const verifyOTP = async () => {
     if (busy) return;
     if (!/^[0-9]{6}$/.test(otp)) {setError({name:"otp",msg:"Enter 6 digits."});return;}
     setBusy(true);setError({name:"",msg:""});
-    try {const response=await api.request<{verification_token:string}>("password-reset/verify",{challenge_id:challengeId,otp},{public:true});setProof(response.data.verification_token);setStep("new-password");}
+    try {const response=await api.request("verify-reset-otp",{email:email.trim(),otp},{public:true});if(!response.encrypted_email) throw new Error("The server did not return password reset confirmation.");setProof(response.encrypted_email);setStep("new-password");}
     catch(error){setError({name:"api",msg:errorMessage(error)});}finally{setBusy(false);}
   };
   const resetPassword = async () => {
@@ -48,7 +45,7 @@ export default function ResetPasswordPage() {
     if (password.length<8) {setError({name:"password",msg:"Use at least 8 characters."});return;}
     if(password!==confirmPassword){setError({name:"confirmPassword",msg:"Passwords do not match."});return;}
     setBusy(true);setError({name:"",msg:""});
-    try {await api.request("password-reset/complete",{verification_token:proof,new_password:password},{public:true});setPopup({visible:true,title:"Password updated",message:"Please sign in with your new password.",buttonLabel:"Sign in"});}
+    try {await api.request("reset-password",{encrypted_email:proof,password_hash:password},{public:true});setPopup({visible:true,title:"Password updated",message:"Please sign in with your new password.",buttonLabel:"Sign in"});}
     catch(error){setError({name:"api",msg:errorMessage(error)});}finally{setBusy(false);}
   };
 
@@ -57,15 +54,15 @@ export default function ResetPasswordPage() {
       return (
         <>
           <Field
-            maxLength={10}
-            value={phone}
+            maxLength={255}
+            value={email}
             onChangeText={(value) => {
-              setPhone(value.replace(/\D/g, "").slice(0, 10));
-              if (error.name === "phone") setError({ name: "", msg: "" });
+              setEmail(value);
+              if (error.name === "email") setError({ name: "", msg: "" });
             }}
-            placeholder="Mobile / User ID"
-            keyboardType="phone-pad"
-            error={error.name === "phone" ? error.msg : undefined}
+            placeholder="Email address"
+            keyboardType="email-address"
+            error={error.name === "email" ? error.msg : undefined}
           />
           <Button label="Send OTP" disabled={busy} onPress={submitOTP} />
         </>
@@ -94,7 +91,7 @@ export default function ResetPasswordPage() {
     return (
       <>
         <Field
-          maxLength={16}
+          maxLength={72}
           value={password}
           onChangeText={(value) => {
             setPassword(value);
@@ -108,7 +105,7 @@ export default function ResetPasswordPage() {
           secureTextEntry
         />
         <Field
-          maxLength={16}
+          maxLength={72}
           value={confirmPassword}
           onChangeText={(value) => {
             setConfirmPassword(value);
@@ -170,7 +167,6 @@ export default function ResetPasswordPage() {
       </View>
 
       <View className="gap-4">
-        {demoOtp && step === "verify-otp" ? <Text className="text-sm text-green">Development phone OTP: {demoOtp}</Text> : null}
         {error.name === "api" ? <Text className="text-sm text-danger">{error.msg}</Text> : null}
         {busy ? <Text className="text-sm text-muted">Please wait…</Text> : null}
         {renderFields()}

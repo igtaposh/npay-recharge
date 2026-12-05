@@ -1,8 +1,4 @@
-export type TeamContactId =
-  | "founder"
-  | "distributor"
-  | "drm"
-  | "arm";
+export type TeamContactId = "founder" | "distributor" | "drm" | "arm";
 
 export type TeamContact = {
   id: TeamContactId;
