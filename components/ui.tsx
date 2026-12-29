@@ -1,3 +1,4 @@
+import { colors } from "@/constants/colors";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import {
@@ -50,7 +51,7 @@ export function AppStartupSkeleton() {
   return (
     <View className="flex-1 bg-canvas">
       <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
-        <View className="gap-[22px] px-5 pb-8 pt-5">
+        <View className="gap-5.5 px-5 pb-8 pt-5">
           <View className="flex-row items-center gap-3.5 py-1">
             <SkeletonBlock className="h-12 w-12 rounded-[17px]" />
             <View className="flex-1 gap-2">
@@ -60,7 +61,7 @@ export function AppStartupSkeleton() {
             <SkeletonBlock className="h-12 w-12 rounded-[18px]" />
           </View>
 
-          <View className="min-h-[210px] justify-between rounded-[28px] bg-[#DCE7F5] p-[22px]">
+          <View className="min-h-52.5 justify-between rounded-[28px] bg-[#DCE7F5] p-5.5">
             <View className="flex-row items-center justify-between">
               <SkeletonBlock className="h-3 w-32 bg-white/70" />
               <SkeletonBlock className="h-10 w-10 rounded-[14px] bg-white/70" />
@@ -80,14 +81,14 @@ export function AppStartupSkeleton() {
             {["prepaid", "dth", "play"].map((service) => (
               <View
                 key={service}
-                className="min-h-[104px] flex-row items-center justify-between rounded-[24px] border border-line bg-white px-5 py-4"
+                className="min-h-26 flex-row items-center justify-between rounded-3xl border border-line bg-white px-5 py-4"
               >
                 <View className="flex-1 gap-3">
                   <SkeletonBlock className="h-4 w-1/2" />
                   <SkeletonBlock className="h-3 w-32" />
                   <SkeletonBlock className="h-3 w-24" />
                 </View>
-                <SkeletonBlock className="h-[68px] w-[68px] rounded-[24px] bg-[#EDF1F7]" />
+                <SkeletonBlock className="h-17 w-17 rounded-3xl bg-[#EDF1F7]" />
               </View>
             ))}
           </View>
@@ -218,7 +219,7 @@ export function Button({
             useNativeDriver: true,
           }).start();
         }}
-        className={`min-h-[54px] items-center justify-center rounded-[17px] px-5 disabled:opacity-45 ${buttonClass}`}
+        className={`min-h-13.5 items-center justify-center rounded-[17px] px-5 disabled:opacity-45 ${buttonClass}`}
       >
         <Text className={`text-base font-bold ${textClass}`}>{label}</Text>
       </Pressable>
@@ -254,7 +255,7 @@ export function Field({
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor="#8A98AB"
+        placeholderTextColor={colors.placeholder}
         keyboardType={keyboardType}
         maxLength={maxLength}
         secureTextEntry={secureTextEntry}

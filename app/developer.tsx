@@ -1,7 +1,8 @@
+import { api, errorMessage, type Envelope } from "../api/baseAPI";
+import { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import { Linking, Text } from "react-native";
 import { Button, Card, Page, PageHeading } from "../components/ui";
-import { useRetailerData } from "../hooks/use-retailer-data";
 
 type Developer = { id: string; name: string; company: string; role: string; github: string | null; instagram: string | null };
 
@@ -12,7 +13,25 @@ function socialUrl(host: string, value: string) {
 
 export default function DeveloperScreen() {
   const router = useRouter();
-  const details = useRetailerData<Developer[]>("developer-details");
+
+  const [details, setDetails] = useState<{ data?: Developer[]; error?: string }>();
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadDetails() {
+      try {
+        const response = await api.get<Envelope<Developer[]>>("/developer-details", {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setDetails({ data: response.data.data });
+      } catch (error) {
+        if (!controller.signal.aborted) setDetails({ error: errorMessage(error) });
+      }
+    }
+    void loadDetails();
+    return () => controller.abort();
+  }, []);
   return (
     <Page>
       <Button label="Go back" onPress={() => router.back()} />
@@ -29,7 +48,11 @@ export default function DeveloperScreen() {
           </Card>
         );
       })}
-      {!details?.data?.length ? <Text className="text-muted">{details?.error || (details ? "No developer details listed." : "Loading developer details…")}</Text> : null}
+      {!details && <Text className="text-muted">Loading developer details…</Text>}
+        {details?.error ? <Text className="text-muted">{details.error}</Text> : null}
+        {details && !details.error && !details?.data?.length && (
+          <Text className="text-muted">No developer details listed.</Text>
+        )}
     </Page>
   );
 }

@@ -1,13 +1,32 @@
+import { api, errorMessage, type Envelope } from "../api/baseAPI";
+import { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import { Text } from "react-native";
 import { Button, Card, Page, PageHeading } from "../components/ui";
-import { useRetailerData } from "../hooks/use-retailer-data";
 
 type Policy = { id: string; title: string; text: string };
 
 export default function PrivacyScreen() {
   const router = useRouter();
-  const policies = useRetailerData<Policy[]>("privacy-policies");
+
+  const [policies, setPolicies] = useState<{ data?: Policy[]; error?: string }>();
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadPolicies() {
+      try {
+        const response = await api.get<Envelope<Policy[]>>("/privacy-policies", {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setPolicies({ data: response.data.data });
+      } catch (error) {
+        if (!controller.signal.aborted) setPolicies({ error: errorMessage(error) });
+      }
+    }
+    void loadPolicies();
+    return () => controller.abort();
+  }, []);
   return (
     <Page>
       <Button label="Go back" onPress={() => router.back()} />
@@ -18,11 +37,11 @@ export default function PrivacyScreen() {
           <Text className="text-muted">{policy.text}</Text>
         </Card>
       ))}
-      {!policies?.data?.length ? (
-        <Text className="text-muted">
-          {policies?.error || (policies ? "No privacy policy has been published." : "Loading privacy policy…")}
-        </Text>
-      ) : null}
+      {!policies && <Text className="text-muted">Loading privacy policy…</Text>}
+        {policies?.error ? <Text className="text-muted">{policies.error}</Text> : null}
+        {policies && !policies.error && !policies?.data?.length && (
+          <Text className="text-muted">No privacy policy has been published.</Text>
+        )}
     </Page>
   );
 }

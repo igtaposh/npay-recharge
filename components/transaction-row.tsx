@@ -1,7 +1,8 @@
+import { colors } from "@/constants/colors";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
 import { Image, Pressable, Text, View } from "react-native";
-import type { Transaction } from "./recharge-context";
+import type { Transaction } from "../data/api-types";
 
 type BrandType = "jio" | "bsnl" | "google" | "wallet" | "default";
 
@@ -81,7 +82,7 @@ function BrandLogo({ type }: { type: BrandType }) {
 
   if (type === "wallet") {
     return (
-      <MaterialIcons name="account-balance-wallet" size={24} color="#168A73" />
+      <MaterialIcons name="account-balance-wallet" size={24} color={colors.success} />
     );
   }
 

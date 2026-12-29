@@ -1,16 +1,55 @@
-import { useState } from "react";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
+import type { Wallet } from "../../data/api-types";
 import { Text, View } from "react-native";
-import { useRecharge } from "../../components/recharge-context";
+import { useAuth } from "../../context/AuthContext";
 import { Button, Card, Page, PageHeading } from "../../components/ui";
 
-import { useRetailerData } from "../../hooks/use-retailer-data";
 
 type LedgerEntry = { id: string; type: string; purpose: string; description: string; amount: string; closing_balance: string; created_at: string };
 
 export default function WalletScreen() {
-  const { balance, refreshedAt, connectionError } = useRecharge();
+  const { balance, refreshedAt, updateWallet } = useAuth();
+
+  const [connectionError, setConnectionError] = useState("");
   const [page, setPage] = useState(1);
-  const ledger = useRetailerData<LedgerEntry[]>(`wallet/ledger?page=${page}`);
+  const [ledgerResult, setLedger] = useState<{ page: number; data?: LedgerEntry[]; error?: string }>();
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    async function loadBalance() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) {
+          updateWallet(response.data.data);
+          setConnectionError("");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setConnectionError(errorMessage(error));
+      }
+    }
+    void loadBalance();
+    return () => controller.abort();
+  }, [updateWallet]));
+
+  const ledger = ledgerResult?.page === page ? ledgerResult : undefined;
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    async function loadLedger() {
+      try {
+        const response = await api.get<Envelope<LedgerEntry[]>>(`/wallet/ledger?page=${page}`, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setLedger({ page, data: response.data.data });
+      } catch (error) {
+        if (!controller.signal.aborted) setLedger({ page, error: errorMessage(error) });
+      }
+    }
+    void loadLedger();
+    return () => controller.abort();
+  }, [page]));
 
   return (
     <Page>
@@ -48,7 +87,11 @@ export default function WalletScreen() {
             <Text className="text-muted">Closing balance ₹{row.closing_balance}</Text>
           </View>
         ))}
-        {!ledger?.data?.length ? <Text className="text-muted">{ledger?.error || (ledger ? "No wallet activity on this page." : "Loading wallet activity…")}</Text> : null}
+        {!ledger && <Text className="text-muted">Loading wallet activity…</Text>}
+        {ledger?.error ? <Text className="text-muted">{ledger.error}</Text> : null}
+        {ledger && !ledger.error && !ledger?.data?.length && (
+          <Text className="text-muted">No wallet activity on this page.</Text>
+        )}
         {page > 1 ? <Button label="Previous page" onPress={() => setPage(page - 1)} /> : null}
         {ledger?.data?.length === 25 ? <Button label="Next page" onPress={() => setPage(page + 1)} /> : null}
       </Card>

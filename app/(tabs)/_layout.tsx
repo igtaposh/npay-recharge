@@ -1,10 +1,13 @@
+import { colors } from "@/constants/colors";
 import { Ionicons } from "@react-native-vector-icons/ionicons/static";
 import { Tabs } from "expo-router";
 import { Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-export default function RootLayout() {
-  const inset = useSafeAreaInsets();
+export default function TabsLayout() {
+  const { bottom } = useSafeAreaInsets();
+  const tabBarHeight = bottom + 68;
+
   return (
     <Tabs
       screenOptions={() => ({
@@ -12,13 +15,13 @@ export default function RootLayout() {
         lazy: false,
         animationEnabled: false,
         tabBarHideOnKeyboard: true,
-        tabBarActiveTintColor: "#0550dd",
+        tabBarActiveTintColor: colors.primary,
         tabBarStyle: [
           {
             justifyContent: "center",
             alignItems: "center",
             paddingHorizontal: 8,
-            height: inset.bottom + 68,
+            height: tabBarHeight,
             borderTopWidth: 1,
             borderTopColor: "#E8EDF4",
             shadowColor: "#10213A",

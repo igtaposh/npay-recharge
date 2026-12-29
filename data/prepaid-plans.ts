@@ -174,11 +174,3 @@ export const prepaidPlans: PrepaidPlan[] = [
     category: "isd",
   },
 ];
-
-export function getPlansByCategory(category: PlanCategoryId): PrepaidPlan[] {
-  return prepaidPlans.filter((plan) => plan.category === category);
-}
-
-export function findPlanByAmount(amount: number): PrepaidPlan | undefined {
-  return prepaidPlans.find((plan) => plan.amount === amount);
-}

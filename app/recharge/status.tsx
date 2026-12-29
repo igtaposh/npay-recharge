@@ -1,10 +1,12 @@
-import type { ApiTransaction } from "../../data/api-types";
-import { errorMessage } from "../../data/api";
-import { usePaymentSound } from "@/hooks/usePaymentSound";
+import { colors } from "@/constants/colors";
+import { ReceiptDetailRow } from "../../components/receipt-detail-row";
+import { toReceipt, type ApiTransaction, type RetailerTransaction, type TransactionStatus, type Wallet } from "../../data/api-types";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import { useAudioPlayer } from "expo-audio";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Image,
   Platform,
@@ -21,12 +23,8 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withTiming,
-  type SharedValue,
 } from "react-native-reanimated";
-import {
-  useRecharge,
-  type TransactionStatus,
-} from "../../components/recharge-context";
+import { useAuth } from "../../context/AuthContext";
 import { Button, Card, Page } from "../../components/ui";
 import { providerInitials } from "../../data/dth";
 
@@ -51,8 +49,8 @@ function statusMeta(status: TransactionStatus) {
   if (status === "Successful") {
     return {
       icon: "check-circle" as const,
-      color: "#0550DD",
-      soft: "#EAF1FF",
+      color: colors.primary,
+      soft: colors.primarySurface,
       title: "Payment successful",
       subtitle: "Your recharge request has been processed.",
     };
@@ -60,7 +58,7 @@ function statusMeta(status: TransactionStatus) {
   if (status === "Failed") {
     return {
       icon: "cancel" as const,
-      color: "#B54755",
+      color: colors.danger,
       soft: "#FDEBEE",
       title: "Payment failed",
       subtitle: "No money was deducted from your wallet.",
@@ -75,74 +73,21 @@ function statusMeta(status: TransactionStatus) {
   };
 }
 
-function DetailRow({
-  label,
-  value,
-  last = false,
-}: {
-  label: string;
-  value: string;
-  last?: boolean;
-}) {
-  return (
-    <View
-      className={`flex-row items-start justify-between gap-4 py-3.5 ${
-        last ? "" : "border-b border-gray-300"
-      }`}
-    >
-      <Text className="flex-1 text-[13px] text-muted">{label}</Text>
-      <Text className="max-w-[62%] text-right text-[13px] font-semibold text-ink">
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-function ProcessingRipple({
-  index,
-  ring,
-  settle,
-}: {
-  index: number;
-  ring: SharedValue<number>;
-  settle: SharedValue<number>;
-}) {
-  const style = useAnimatedStyle(() => {
-    const local = Math.max(0, Math.min(1, ring.value - index * 0.18));
-    return {
-      opacity: interpolate(local, [0, 1], [0.35, 0]) * (1 - settle.value),
-      transform: [
-        { scale: interpolate(local, [0, 1], [0.75, 1.55 + index * 0.12]) },
-      ],
-    };
-  });
-
-  return (
-    <Animated.View
-      style={[
-        {
-          position: "absolute",
-          height: 112,
-          width: 112,
-          borderRadius: 999,
-          borderWidth: 2,
-          borderColor: "#0550DD",
-        },
-        style,
-      ]}
-    />
-  );
+function rippleStyle(index: number, progress: number, completion: number) {
+  "worklet";
+  const local = Math.max(0, Math.min(1, progress - index * 0.18));
+  return {
+    opacity: interpolate(local, [0, 1], [0.35, 0]) * (1 - completion),
+    transform: [{ scale: interpolate(local, [0, 1], [0.75, 1.55 + index * 0.12]) }],
+  };
 }
 
 export default function RechargeStatusScreen() {
   const router = useRouter();
   const { height } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
-  const { getTransaction, refreshBalance } = useRecharge();
-  const [loadError, setLoadError] = useState("");
-  const [receipt, setReceipt] = useState<ApiTransaction | null>(null);
-  const [retry, setRetry] = useState(0);
-  const { playSuccessSound } = usePaymentSound();
+  const { updateWallet } = useAuth();
+  const player = useAudioPlayer(require("../../assets/sounds/payment-success.mp3"));
   const params = useLocalSearchParams<{
     transactionId?: string;
     service?: string;
@@ -157,22 +102,37 @@ export default function RechargeStatusScreen() {
     planName?: string;
   }>();
 
+  const [walletError, setWalletError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [receipt, setReceipt] = useState<ApiTransaction | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [phase, setPhase] = useState<"processing" | "settled">("processing");
+  const [resultStatus, setResultStatus] =
+    useState<TransactionStatus>("Pending");
+  const [redeemCode, setRedeemCode] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+
+  const playedFor = useRef<string | null>(null);
+  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settle = useSharedValue(0);
+  const spin = useSharedValue(0);
+  const pulse = useSharedValue(0);
+  const ring = useSharedValue(0);
+
   const service =
     params.service === "dth" || params.service === "google-play"
       ? params.service
       : "prepaid";
-  const phone = receipt?.service === "prepaid" ? receipt.recipient || "" : typeof params.phone === "string" ? params.phone : "";
-  const subscriber =
-    receipt?.service === "dth" ? receipt.recipient || "" : typeof params.subscriber === "string" ? params.subscriber : "";
+  let phone = typeof params.phone === "string" ? params.phone : "";
+  let subscriber = typeof params.subscriber === "string" ? params.subscriber : "";
+  if (receipt?.service === "prepaid") phone = receipt.recipient || "";
+  if (receipt?.service === "dth") subscriber = receipt.recipient || "";
+
   const operatorId = (
     typeof params.operator === "string" ? params.operator : "jio"
   ).toLowerCase();
-  const operatorName =
-    typeof params.operatorName === "string"
-      ? params.operatorName
-      : service === "dth"
-        ? "DTH"
-        : "Jio";
+  let operatorName = service === "dth" ? "DTH" : "Jio";
+  if (typeof params.operatorName === "string") operatorName = params.operatorName;
   const circle =
     typeof params.circle === "string" ? params.circle : "West Bengal";
   const amount = receipt ? Number(receipt.amount) : Number(
@@ -182,48 +142,30 @@ export default function RechargeStatusScreen() {
   const customerName =
     typeof params.customerName === "string" ? params.customerName : "";
   const planName = typeof params.planName === "string" ? params.planName : "";
-  const plan = useMemo(
-    () => prepaidPlans.find((item) => item.id === planId),
-    [planId],
-  );
+  const plan = prepaidPlans.find((item) => item.id === planId);
   const operatorLogo = operatorLogos[operatorId] ?? operatorLogos.jio;
-  const serviceTitle =
-    service === "prepaid"
-      ? `${operatorName} prepaid`
-      : service === "dth"
-        ? operatorName
-        : "Google Play code";
-  const recipientLabel =
-    service === "prepaid" ? "Mobile number" : "Consumer number";
-  const recipientValue =
-    service === "prepaid"
-      ? phone
-        ? `${phone}`
-        : "—"
-      : service === "dth"
-        ? subscriber || "—"
-        : "Google Play Code";
+  let serviceTitle = "Google Play code";
+  let recipientLabel = "Consumer number";
+  let recipientValue = "Google Play Code";
+
+  if (service === "prepaid") {
+    serviceTitle = `${operatorName} prepaid`;
+    recipientLabel = "Mobile number";
+    recipientValue = phone || "—";
+  } else if (service === "dth") {
+    serviceTitle = operatorName;
+    recipientValue = subscriber || "—";
+  }
   const serviceIcon =
     service === "prepaid" ? operatorLogo : (dthLogos[operatorId] ?? null);
 
-  const [phase, setPhase] = useState<"processing" | "settled">("processing");
-  const [resultStatus, setResultStatus] =
-    useState<TransactionStatus>("Successful");
   const transactionId = typeof params.transactionId === "string" ? params.transactionId : null;
-  const [redeemCode, setRedeemCode] = useState<string | null>(null);
-  const [codeCopied, setCodeCopied] = useState(false);
-
-  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const settle = useSharedValue(0);
-  const spin = useSharedValue(0);
-  const pulse = useSharedValue(0);
-  const ring = useSharedValue(0);
 
   const centerY = Math.max(height * 0.28, 180);
   const settledY = 28;
   const meta = statusMeta(resultStatus);
 
+  // Clear the clipboard feedback timer when leaving the receipt.
   useEffect(() => {
     return () => {
       if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
@@ -245,28 +187,72 @@ export default function RechargeStatusScreen() {
     }
   }
 
+  // Read the status from the server before displaying a confirmed result.
   useEffect(() => {
-    let active=true;
-    void (async()=>{
+    const controller = new AbortController();
+    async function checkTransaction() {
+      const { signal } = controller;
+      let transaction: ApiTransaction;
       try {
-        if(!transactionId)throw new Error("Transaction reference is missing.");
-        const transaction=await getTransaction(transactionId);
-        if(!active)return;
-        setLoadError("");setReceipt(transaction);setResultStatus(transaction.status);
-        if(transaction.status==="Successful")playSuccessSound();
-        setRedeemCode(transaction.redemption_code || "");
-        await refreshBalance();
-      }catch(error){if(active)setLoadError(errorMessage(error));}
-      finally{if(active){cancelAnimation(spin);settle.value=withTiming(1,{duration:reduceMotion?0:380});setPhase("settled");}}
-    })();
-    return ()=>{active=false;};
-  },[transactionId,getTransaction,refreshBalance,playSuccessSound,settle,spin,reduceMotion,retry]);
+        if (!transactionId) throw new Error("Transaction reference is missing.");
+        const response = await api.get<Envelope<RetailerTransaction>>(
+          `/transactions/${encodeURIComponent(transactionId)}`, { signal },
+        );
+        if (signal.aborted) return;
+        transaction = toReceipt(response.data.data);
+        setLoadError("");
+        setReceipt(transaction);
+        setResultStatus(transaction.status);
+        setRedeemCode(transaction.status === "Successful" ? transaction.redemption_code || "" : "");
+      } catch (error) {
+        if (!signal.aborted) setLoadError(errorMessage(error));
+        return;
+      } finally {
+        if (!signal.aborted) {
+          cancelAnimation(spin);
+          settle.value = withTiming(1, { duration: reduceMotion ? 0 : 380 });
+          setPhase("settled");
+        }
+      }
 
-  useEffect(()=>{
-    if(phase!=="settled" || resultStatus!=="Pending" || loadError)return;
-    const timer=setTimeout(()=>setRetry(value=>value+1),10000);
-    return()=>clearTimeout(timer);
-  },[phase,resultStatus,loadError,retry]);
+      if (transaction.status === "Successful" && playedFor.current !== transactionId) {
+        playedFor.current = transactionId;
+        try {
+          await player.seekTo(0);
+          if (!signal.aborted) player.play();
+        } catch {
+          // Playback cannot change the confirmed transaction status.
+        }
+      }
+
+      if (!signal.aborted) await refreshWallet(signal);
+    }
+
+    async function refreshWallet(signal: AbortSignal) {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal });
+        if (!signal.aborted) {
+          updateWallet(response.data.data);
+          setWalletError("");
+        }
+      } catch (error) {
+        if (!signal.aborted) setWalletError(errorMessage(error));
+      }
+    }
+
+    void checkTransaction();
+    return () => controller.abort();
+  }, [transactionId, updateWallet, player, settle, spin, reduceMotion, retry]);
+
+  useEffect(() => {
+    if (phase !== "settled" || resultStatus !== "Pending" || loadError) return;
+    const timer = setTimeout(() => setRetry((value) => value + 1), 10000);
+    return () => clearTimeout(timer);
+  }, [phase, resultStatus, loadError, retry]);
+
+  const firstRipple = useAnimatedStyle(() => rippleStyle(0, ring.value, settle.value));
+  const secondRipple = useAnimatedStyle(() => rippleStyle(1, ring.value, settle.value));
+  const thirdRipple = useAnimatedStyle(() => rippleStyle(2, ring.value, settle.value));
 
   const iconStageStyle = useAnimatedStyle(() => {
     const translateY = interpolate(settle.value, [0, 1], [centerY, settledY]);
@@ -295,6 +281,7 @@ export default function RechargeStatusScreen() {
 
   return (
     <Page scroll={phase === "settled"}>
+      {walletError ? <Text className="text-center text-sm text-danger">{walletError}</Text> : null}
       {receipt?.provider_message ? <Text className="text-center text-sm text-muted">{receipt.provider_message}</Text> : null}
       <View className="flex-1">
         <Animated.View
@@ -310,9 +297,22 @@ export default function RechargeStatusScreen() {
           ]}
         >
           <View className="h-36 w-36 items-center justify-center">
-            <ProcessingRipple index={0} ring={ring} settle={settle} />
-            <ProcessingRipple index={1} ring={ring} settle={settle} />
-            <ProcessingRipple index={2} ring={ring} settle={settle} />
+            {[firstRipple, secondRipple, thirdRipple].map((style, index) => (
+              <Animated.View
+                key={index}
+                style={[
+                  {
+                    position: "absolute",
+                    height: 112,
+                    width: 112,
+                    borderRadius: 999,
+                    borderWidth: 2,
+                    borderColor: colors.primary,
+                  },
+                  style,
+                ]}
+              />
+            ))}
 
             <Animated.View
               style={[
@@ -323,7 +323,7 @@ export default function RechargeStatusScreen() {
                   borderRadius: 999,
                   borderWidth: 3,
                   borderColor: "#B7CFFF",
-                  borderTopColor: "#0550DD",
+                  borderTopColor: colors.primary,
                   borderRightColor: "#8CB1FF",
                 },
                 spinnerStyle,
@@ -338,7 +338,7 @@ export default function RechargeStatusScreen() {
                   borderRadius: 999,
                   alignItems: "center",
                   justifyContent: "center",
-                  backgroundColor: "#EAF1FF",
+                  backgroundColor: colors.primarySurface,
                   borderWidth: 1,
                   borderColor: "#D6E4FF",
                 },
@@ -371,7 +371,7 @@ export default function RechargeStatusScreen() {
           </View>
         </Animated.View>
 
-        {phase === "processing" ? (
+        {phase === "processing" && (
           <View className="flex-1 items-center justify-end pb-16">
             <Text className="text-center text-[22px] font-extrabold tracking-[-0.4px] text-ink">
               {service === "google-play"
@@ -385,7 +385,8 @@ export default function RechargeStatusScreen() {
               Please wait · do not press back
             </Text>
           </View>
-        ) : (
+        )}
+        {phase === "settled" && (
           <View className="flex-1 pt-40">
             <View className="items-center gap-2 px-2 pb-4">
               <Text className="text-center text-[24px] font-extrabold tracking-[-0.5px] text-ink">
@@ -476,7 +477,7 @@ export default function RechargeStatusScreen() {
                     <MaterialIcons
                       name={codeCopied ? "check" : "content-copy"}
                       size={18}
-                      color={codeCopied ? "#0550DD" : "#FFFFFF"}
+                      color={codeCopied ? colors.primary : "#FFFFFF"}
                     />
                     <Text
                       className={`text-sm font-bold ${
@@ -524,15 +525,15 @@ export default function RechargeStatusScreen() {
                 </View>
               )}
 
-              <DetailRow label="Service" value={serviceTitle} />
+              <ReceiptDetailRow label="Service" value={serviceTitle} />
               {service !== "google-play" && (
-                <DetailRow label={recipientLabel} value={recipientValue} />
+                <ReceiptDetailRow label={recipientLabel} value={recipientValue} />
               )}
               {service === "prepaid" ? (
                 <>
-                  <DetailRow label="Operator" value={operatorName} />
-                  <DetailRow label="Circle" value={circle} />
-                  <DetailRow
+                  <ReceiptDetailRow label="Operator" value={operatorName} />
+                  <ReceiptDetailRow label="Circle" value={circle} />
+                  <ReceiptDetailRow
                     label="Plan"
                     value={
                       plan
@@ -544,16 +545,16 @@ export default function RechargeStatusScreen() {
               ) : null}
               {service === "dth" ? (
                 <>
-                  <DetailRow label="Provider" value={operatorName} />
+                  <ReceiptDetailRow label="Provider" value={operatorName} />
                   {customerName ? (
-                    <DetailRow label="Customer" value={customerName} />
+                    <ReceiptDetailRow label="Customer" value={customerName} />
                   ) : null}
                   {planName ? (
-                    <DetailRow label="Monthly plan" value={planName} />
+                    <ReceiptDetailRow label="Monthly plan" value={planName} />
                   ) : null}
                 </>
               ) : null}
-              <DetailRow
+              <ReceiptDetailRow
                 label="Transaction ID"
                 value={transactionId ? `NP-${transactionId.slice(0, 10)}` : "—"}
                 last

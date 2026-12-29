@@ -1,11 +1,11 @@
-import { useRetailerData } from "../hooks/use-retailer-data";
-import { useRecharge } from "../components/recharge-context";
-import { api, errorMessage } from "../data/api";
-import { SuccessDialog } from "@/components/success-dialog";
+import { colors } from "@/constants/colors";
+import { api, errorMessage, type Envelope } from "../api/baseAPI";
+import { useAuth } from "../context/AuthContext";
 import { Ionicons } from "@react-native-vector-icons/ionicons/static";
 import MaterialIcons from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { Account, Wallet } from "../data/api-types";
 import { Alert, Pressable, Text, View } from "react-native";
 import CustomBottomSheet from "../components/customBottomSheet";
 import { Button, Card, Field, Page, PageHeading } from "../components/ui";
@@ -20,37 +20,28 @@ type ProfileRequest = {
 
 type EditableProfileField = "name" | "shopName" | "email";
 type SheetMode = "name" | "shopName" | "email" | "password" | null;
-type passwordChangeStepType = "oldPassword" | "newPassword";
+type PasswordChangeStep = "oldPassword" | "newPassword";
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { account, reloadProfile, refreshBalance, signOut } = useRecharge();
-  const profile = {name:account?.name||"",shopName:account?.business_name||"",email:account?.email||"",mobile:account?.phone||"",pan:account?.pan||"",aadhaar:account?.aadhaar||""};
+  const { account, updateAccount, updateWallet, clearSession } = useAuth();
+
   const [revision, setRevision] = useState(0);
   const [selectedRequest, setSelectedRequest] = useState<string | null>(null);
-  const requests = useRetailerData<ProfileRequest[]>("profile-update-requests", revision);
-  const requestDetail = useRetailerData<ProfileRequest>(
-    selectedRequest ? `profile-update-requests/${selectedRequest}` : null, revision,
-  );
+  const [requests, setRequests] = useState<{ data?: ProfileRequest[]; error?: string }>();
+  const [requestDetailResult, setRequestDetail] = useState<{ id: string; data?: ProfileRequest; error?: string }>();
   const [busy, setBusy] = useState(false);
   const [verification, setVerification] = useState<"email" | "phone" | null>(null);
   const [verificationCode, setVerificationCode] = useState("");
   const [sheetMode, setSheetMode] = useState<SheetMode>(null);
   const [sheetVisible, setSheetVisible] = useState(false);
-
   const [passwordChangeStep, setPasswordChangeStep] =
-    useState<passwordChangeStepType>("oldPassword");
+    useState<PasswordChangeStep>("oldPassword");
   const [error, setError] = useState({
     name: "",
     msg: "",
   });
-  const [popup, setPopup] = useState({
-    visible: false,
-    title: "",
-    message: "",
-    buttonLabel: "Continue",
-  });
-  const [passwordName, setPasswordname] = useState("");
+  const [passwordName, setPasswordName] = useState("");
   const [passwordShopName, setPasswordShopName] = useState("");
   const [passwordEmail, setPasswordEmail] = useState("");
   const [oldPassword, setOldPassword] = useState("");
@@ -59,6 +50,64 @@ export default function ProfileScreen() {
   const [name, setName] = useState("");
   const [shopName, setShopName] = useState("");
   const [email, setEmail] = useState("");
+
+  const profile = {
+    name: account?.name || "",
+    shopName: account?.business_name || "",
+    email: account?.email || "",
+    mobile: account?.phone || "",
+    pan: account?.pan || "",
+    aadhaar: account?.adhar || "",
+  };
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadProfile() {
+      try {
+        const response = await api.get<Envelope<Account>>("/profile", { signal: controller.signal });
+        if (!controller.signal.aborted) updateAccount(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted) Alert.alert("Profile", errorMessage(error));
+      }
+    }
+    void loadProfile();
+    return () => controller.abort();
+  }, [updateAccount]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadRequests() {
+      try {
+        const response = await api.get<Envelope<ProfileRequest[]>>("/profile-update-requests", {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setRequests({ data: response.data.data });
+      } catch (error) {
+        if (!controller.signal.aborted) setRequests({ error: errorMessage(error) });
+      }
+    }
+    void loadRequests();
+    return () => controller.abort();
+  }, [revision]);
+
+  const requestDetail = requestDetailResult?.id === selectedRequest ? requestDetailResult : undefined;
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadRequestDetail() {
+      if (!selectedRequest) return;
+      try {
+        const response = await api.get<Envelope<ProfileRequest>>(`/profile-update-requests/${encodeURIComponent(selectedRequest)}`, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setRequestDetail({ id: selectedRequest, data: response.data.data });
+      } catch (error) {
+        if (!controller.signal.aborted) setRequestDetail({ id: selectedRequest, error: errorMessage(error) });
+      }
+    }
+    void loadRequestDetail();
+    return () => controller.abort();
+  }, [selectedRequest, revision]);
 
   const initials = profile.name
     .split(" ")
@@ -74,7 +123,7 @@ export default function ProfileScreen() {
 
   function resetSheetForm() {
     setName("");
-    setPasswordname("");
+    setPasswordName("");
     setShopName("");
     setPasswordShopName("");
     setEmail("");
@@ -95,118 +144,97 @@ export default function ProfileScreen() {
     resetSheetForm();
   }
 
-  function handleSheetClosed() {
-    setSheetVisible(false);
-    setSheetMode(null);
-    resetSheetForm();
+  async function submitProfileAction(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError({ name: "", msg: "" });
+    try {
+      await action();
+    } catch (error) {
+      setError({ name: "api", msg: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const run = async (action: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);setError({name:"",msg:""});
-    try {await action();}catch(error){setError({name:"api",msg:errorMessage(error)});}finally{setBusy(false);}
-  };
-  const updateName = () => run(async()=>{
-    if (!name.trim()) throw new Error("Enter your name.");
-    await api.request("profile-update-requests", { requested_data: { name: name.trim() }, password: passwordName });
-    closeSheet();
-    setRevision((current) => current + 1);
-    Alert.alert("Request submitted", "Your profile change is pending review.");
-  });
-  const updateShopName = () => run(async()=>{
-    if (!shopName.trim()) throw new Error("Enter your shop name.");
-    await api.request("profile-update-requests", { requested_data: { business_name: shopName.trim() }, password: passwordShopName });
-    closeSheet();
-    setRevision((current) => current + 1);
-    Alert.alert("Request submitted", "Your profile change is pending review.");
-  });
-  const updateEmailAddress = () => run(async () => {
-    await api.request("change-email", { new_email: email.trim(), password: passwordEmail });
-    closeSheet();
-    setRevision((current) => current + 1);
-    Alert.alert("Request submitted", "Your email change is pending review.");
-  });
-  const changePassword = () => run(async()=>{
-    if(newPassword.length<8)throw new Error("Use at least 8 characters.");
-    if(newPassword!==confirmPassword)throw new Error("Passwords do not match.");
-    await api.request("password", { password: oldPassword, password_hash: newPassword });
-    Alert.alert("Password updated","Sign in with your new password.");await signOut(false);
-  });
-  const renderFields = () => {
-    if (passwordChangeStep === "oldPassword") {
-      return (
-        <>
-          <Text className="text-sm leading-5 mb-4 text-muted">
-            Enter your current password to continue.
-          </Text>
-          <Field
-            maxLength={64}
-            value={oldPassword}
-            onChangeText={(value) => {
-              setOldPassword(value);
-              setError({
-                name: "",
-                msg: "",
-              });
-            }}
-            placeholder="Current password"
-            keyboardType="visible-password"
-            secureTextEntry
-            error={error.name === "oldPassword" ? error.msg : undefined}
-          />
-          <Button disabled={busy} label="Submit" onPress={() => setPasswordChangeStep("newPassword")} />
-          <Text className="text-center text-[11px] leading-4.5 text-muted">
-            By using this, you agree to NPay&apos;s Terms &amp; Conditions and
-            Privacy Policy.
-          </Text>
-        </>
-      );
-    } else {
-      return (
-        <>
-          <Text className="text-sm leading-5 mb-4 text-muted">
-            To update your current password. Please enter new strong password
-            twice.
-          </Text>
-          <Field
-            maxLength={100}
-            value={newPassword}
-            onChangeText={(value) => {
-              setNewPassword(value);
-              setError({
-                name: "",
-                msg: "",
-              });
-            }}
-            placeholder="New Password"
-            keyboardType="visible-password"
-            secureTextEntry
-            error={error.name === "newPassword" ? error.msg : undefined}
-          />
-          <Field
-            maxLength={100}
-            value={confirmPassword}
-            onChangeText={(value) => {
-              setConfirmPassword(value);
-              setError({
-                name: "",
-                msg: "",
-              });
-            }}
-            placeholder="Confirm Password"
-            keyboardType="visible-password"
-            secureTextEntry
-            error={error.name === "confirmPassword" ? error.msg : undefined}
-          />
-          <Button disabled={busy} label="Change Password" onPress={changePassword} />
-          <Text className="text-center text-[11px] leading-4.5 text-muted">
-            By using this, you agree to NPay&apos;s Terms &amp; Conditions and
-            Privacy Policy.
-          </Text>
-        </>
-      );
-    }
-  };
+  function updateName() {
+    return submitProfileAction(async () => {
+      if (!name.trim()) throw new Error("Enter your name.");
+      await api.post("/profile-update-requests", {
+        requested_data: { name: name.trim() },
+        password: passwordName,
+      });
+      closeSheet();
+      setRevision((current) => current + 1);
+      Alert.alert("Request submitted", "Your profile change is pending review.");
+    });
+  }
+
+  function updateShopName() {
+    return submitProfileAction(async () => {
+      if (!shopName.trim()) throw new Error("Enter your shop name.");
+      await api.post("/profile-update-requests", {
+        requested_data: { business_name: shopName.trim() },
+        password: passwordShopName,
+      });
+      closeSheet();
+      setRevision((current) => current + 1);
+      Alert.alert("Request submitted", "Your profile change is pending review.");
+    });
+  }
+
+  function updateEmailAddress() {
+    return submitProfileAction(async () => {
+      await api.post("/change-email", { new_email: email.trim(), password: passwordEmail });
+      closeSheet();
+      setRevision((current) => current + 1);
+      Alert.alert("Request submitted", "Your email change is pending review.");
+    });
+  }
+
+  function changePassword() {
+    return submitProfileAction(async () => {
+      if (newPassword.length < 8) throw new Error("Use at least 8 characters.");
+      if (newPassword !== confirmPassword) throw new Error("Passwords do not match.");
+      await api.post("/password", { password: oldPassword, password_hash: newPassword });
+      Alert.alert("Password updated", "Sign in with your new password.");
+      await clearSession();
+    });
+  }
+  async function sendVerificationCode(channel: "email" | "phone") {
+    if (!account) return;
+    await submitProfileAction(async () => {
+      await api.post(`/send-${channel}-otp`, { [channel]: account[channel] });
+      setVerificationCode("");
+      setVerification(channel);
+    });
+  }
+
+  async function verifyAccountCode() {
+    if (!account || !verification) return;
+    await submitProfileAction(async () => {
+      await api.post(`/verify-${verification}-otp`, {
+        [verification]: account[verification],
+        otp: verificationCode,
+      });
+      setVerification(null);
+
+      const response = await api.get<Envelope<Account>>("/profile");
+      const verifiedAccount = response.data.data;
+      updateAccount(verifiedAccount);
+
+      if (verifiedAccount.is_phone_verified && verifiedAccount.is_email_verified) {
+        const walletResponse = await api.get<Envelope<Wallet>>("/wallet");
+        updateWallet(walletResponse.data.data);
+      }
+    });
+  }
+
+  let sheetTitle: string | undefined;
+  if (sheetMode === "name") sheetTitle = "Edit Full name";
+  if (sheetMode === "shopName") sheetTitle = "Edit shop name";
+  if (sheetMode === "email") sheetTitle = "Update email address";
+  if (sheetMode === "password") sheetTitle = "Change Password";
 
   return (
     <>
@@ -217,7 +245,7 @@ export default function ProfileScreen() {
           onPress={() => router.back()}
           className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
         >
-          <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+          <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
         </Pressable>
         <PageHeading
           eyebrow="YOUR ACCOUNT"
@@ -237,7 +265,7 @@ export default function ProfileScreen() {
             </Text>
             <Text className="text-sm text-muted">{profile.mobile}</Text>
             <View className="mt-1 flex-row items-center gap-1.5">
-              <Ionicons name="shield-checkmark" size={14} color="#168A73" />
+              <Ionicons name="shield-checkmark" size={14} color={colors.success} />
               <Text className="text-xs font-bold text-green">
                 {account?.is_email_verified && account.is_phone_verified ? "Verified NPay partner" : "Verification required"}
               </Text>
@@ -252,11 +280,7 @@ export default function ProfileScreen() {
               const verified = channel === "email" ? account.is_email_verified : account.is_phone_verified;
               return verified ? null : (
                 <Button key={channel} label={`Send ${channel} code`} disabled={busy}
-                  onPress={() => run(async () => {
-                    await api.request(`send-${channel}-otp`, { [channel]: account[channel] });
-                    setVerificationCode("");
-                    setVerification(channel);
-                  })}
+                  onPress={() => sendVerificationCode(channel)}
                 />
               );
             })}
@@ -265,16 +289,7 @@ export default function ProfileScreen() {
                 <Field value={verificationCode} onChangeText={setVerificationCode} keyboardType="numeric"
                   maxLength={6} placeholder={`Enter ${verification} code`} />
                 <Button label="Verify code" disabled={busy || !/^\d{6}$/.test(verificationCode)}
-                  onPress={() => run(async () => {
-                    await api.request(`verify-${verification}-otp`, {
-                      [verification]: account[verification], otp: verificationCode,
-                    });
-                    setVerification(null);
-                    await reloadProfile();
-                    if (verification === "email" ? account.is_phone_verified : account.is_email_verified) {
-                      await refreshBalance();
-                    }
-                  })}
+                  onPress={verifyAccountCode}
                 />
               </>
             ) : null}
@@ -286,31 +301,41 @@ export default function ProfileScreen() {
             Personal details
           </Text>
           <Card className="gap-0 px-4 py-1">
-            <ProfileDetailRow
-              label="Full name"
-              value={profile.name}
-              onEdit={() => openEdit("name")}
-            />
-            <ProfileDetailRow
-              label="Shop name"
-              value={profile.shopName}
-              onEdit={() => openEdit("shopName")}
-            />
-            <ProfileDetailRow
-              label="Email address"
-              value={profile.email}
-              onEdit={() => openEdit("email")}
-            />
-            <ProfileDetailRow label="Mobile number" value={profile.mobile} />
-            <ProfileDetailRow label="PAN" value={profile.pan} />
-            <ProfileDetailRow label="Aadhaar" value={profile.aadhaar} last />
+            {[
+              { label: "Full name", value: profile.name, onEdit: () => openEdit("name") },
+              { label: "Shop name", value: profile.shopName, onEdit: () => openEdit("shopName") },
+              { label: "Email address", value: profile.email, onEdit: () => openEdit("email") },
+              { label: "Mobile number", value: profile.mobile },
+              { label: "PAN", value: profile.pan },
+              { label: "Aadhaar", value: profile.aadhaar },
+            ].map(({ label, value, onEdit }, index, fields) => (
+              <View key={label} className={`gap-1.5 py-4 ${index === fields.length - 1 ? "" : "border-b border-gray-300"}`}>
+                <View className="flex-row items-center justify-between gap-3">
+                  <Text className="text-xs font-semibold text-muted">{label}</Text>
+                  {onEdit ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit ${label.toLowerCase()}`}
+                      onPress={onEdit}
+                      className="flex-row items-center gap-1.5 rounded-full bg-green-light px-3 py-1.5"
+                    >
+                      <Ionicons name="create-outline" size={15} color={colors.success} />
+                      <Text className="text-xs font-bold text-green">Edit</Text>
+                    </Pressable>
+                  ) : (
+                    <Ionicons name="lock-closed" size={13} color="#9AA8B8" />
+                  )}
+                </View>
+                <Text className="text-[15px] font-semibold text-ink">{value}</Text>
+              </View>
+            ))}
           </Card>
         </View>
 
         <Card className="gap-3">
           <View className="flex-row items-center gap-3">
             <View className="h-11 w-11 items-center justify-center rounded-[15px] bg-[#EEF4FF]">
-              <Ionicons name="lock-closed" size={20} color="#0550DD" />
+              <Ionicons name="lock-closed" size={20} color={colors.primary} />
             </View>
             <View className="flex-1 gap-1">
               <Text className="text-base font-extrabold text-ink">
@@ -335,15 +360,6 @@ export default function ProfileScreen() {
             }}
           />
         </Card>
-        <SuccessDialog
-          visible={popup.visible}
-          title={popup.title}
-          message={popup.message}
-          buttonLabel={popup.buttonLabel}
-          onClose={() => {
-            setPopup((current) => ({ ...current, visible: false }));
-          }}
-        />
         <Card className="gap-3 p-4">
           <Text className="text-lg font-bold text-ink">Profile change requests</Text>
           {requests?.data?.map((row) => (
@@ -367,27 +383,19 @@ export default function ProfileScreen() {
               ) : null}
             </Pressable>
           ))}
-          {!requests?.data?.length ? (
-            <Text className="text-muted">{requests?.error || (requests ? "No profile change requests." : "Loading requests…")}</Text>
-          ) : null}
+          {!requests && <Text className="text-muted">Loading requests…</Text>}
+        {requests?.error ? <Text className="text-muted">{requests.error}</Text> : null}
+        {requests && !requests.error && !requests?.data?.length && (
+          <Text className="text-muted">No profile change requests.</Text>
+        )}
         </Card>
       </Page>
 
       {sheetVisible && (
         <CustomBottomSheet
           visible
-          onClose={handleSheetClosed}
-          title={
-            sheetMode === "name"
-              ? "Edit Full name"
-              : sheetMode === "shopName"
-                ? "Edit shop name"
-                : sheetMode === "email"
-                  ? "Update email address"
-                  : sheetMode === "password"
-                    ? "Change Password"
-                    : undefined
-          }
+          onClose={closeSheet}
+          title={sheetTitle}
           snapPoints={["72%", "90%"]}
         >
           {error.name === "api" ? <Text className="text-sm text-danger">{error.msg}</Text> : null}
@@ -413,7 +421,7 @@ export default function ProfileScreen() {
                 maxLength={64}
                 value={passwordName}
                 onChangeText={(value) => {
-                  setPasswordname(value);
+                  setPasswordName(value);
                   setError({ name: "", msg: "" });
                 }}
                 placeholder="Current password"
@@ -505,44 +513,81 @@ export default function ProfileScreen() {
             </View>
           )}
           {sheetMode === "password" && (
-            <View className="gap-4">{renderFields()}</View>
+            <View className="gap-4">
+              {passwordChangeStep === "oldPassword" && (
+                <>
+                  <Text className="text-sm leading-5 mb-4 text-muted">
+                    Enter your current password to continue.
+                  </Text>
+                  <Field
+                    maxLength={64}
+                    value={oldPassword}
+                    onChangeText={(value) => {
+                      setOldPassword(value);
+                      setError({
+                        name: "",
+                        msg: "",
+                      });
+                    }}
+                    placeholder="Current password"
+                    keyboardType="visible-password"
+                    secureTextEntry
+                    error={error.name === "oldPassword" ? error.msg : undefined}
+                  />
+                  <Button disabled={busy} label="Submit" onPress={() => setPasswordChangeStep("newPassword")} />
+                  <Text className="text-center text-[11px] leading-4.5 text-muted">
+                    By using this, you agree to NPay&apos;s Terms &amp; Conditions and
+                    Privacy Policy.
+                  </Text>
+                </>
+              )}
+              {passwordChangeStep === "newPassword" && (
+                <>
+                  <Text className="text-sm leading-5 mb-4 text-muted">
+                    To update your current password. Please enter new strong password
+                    twice.
+                  </Text>
+                  <Field
+                    maxLength={100}
+                    value={newPassword}
+                    onChangeText={(value) => {
+                      setNewPassword(value);
+                      setError({
+                        name: "",
+                        msg: "",
+                      });
+                    }}
+                    placeholder="New Password"
+                    keyboardType="visible-password"
+                    secureTextEntry
+                    error={error.name === "newPassword" ? error.msg : undefined}
+                  />
+                  <Field
+                    maxLength={100}
+                    value={confirmPassword}
+                    onChangeText={(value) => {
+                      setConfirmPassword(value);
+                      setError({
+                        name: "",
+                        msg: "",
+                      });
+                    }}
+                    placeholder="Confirm Password"
+                    keyboardType="visible-password"
+                    secureTextEntry
+                    error={error.name === "confirmPassword" ? error.msg : undefined}
+                  />
+                  <Button disabled={busy} label="Change Password" onPress={changePassword} />
+                  <Text className="text-center text-[11px] leading-4.5 text-muted">
+                    By using this, you agree to NPay&apos;s Terms &amp; Conditions and
+                    Privacy Policy.
+                  </Text>
+                </>
+              )}
+            </View>
           )}
         </CustomBottomSheet>
       )}
     </>
-  );
-}
-
-function ProfileDetailRow({
-  label,
-  value,
-  onEdit,
-  last = false,
-}: {
-  label: string;
-  value: string;
-  onEdit?: () => void;
-  last?: boolean;
-}) {
-  return (
-    <View className={`gap-1.5 py-4 ${last ? "" : "border-b border-gray-300"}`}>
-      <View className="flex-row items-center justify-between gap-3">
-        <Text className="text-xs font-semibold text-muted">{label}</Text>
-        {onEdit ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Edit ${label.toLowerCase()}`}
-            onPress={onEdit}
-            className="flex-row items-center gap-1.5 rounded-full bg-green-light px-3 py-1.5"
-          >
-            <Ionicons name="create-outline" size={15} color="#168A73" />
-            <Text className="text-xs font-bold text-green">Edit</Text>
-          </Pressable>
-        ) : (
-          <Ionicons name="lock-closed" size={13} color="#9AA8B8" />
-        )}
-      </View>
-      <Text className="text-[15px] font-semibold text-ink">{value}</Text>
-    </View>
   );
 }

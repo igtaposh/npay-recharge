@@ -1,9 +1,11 @@
-import { api, errorMessage } from "../../data/api";
-import type { ApiOperator, ApiCircle, ApiPlan } from "../../data/api-types";
+import { colors } from "@/constants/colors";
+import { useAuth } from "../../context/AuthContext";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import type { ApiOperator, ApiCircle, ApiPlan, Wallet } from "../../data/api-types";
 import { WalletBalanceBar } from "@/components/wallet-balance-bar";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Button, Page, PageHeading } from "../../components/ui";
 import {
@@ -14,13 +16,7 @@ import {
 
 export default function PrepaidPlansScreen() {
   const router = useRouter();
-  const [catalog, setCatalog] = useState<{
-    key: string;
-    circleCode?: string;
-    plans: PrepaidPlan[];
-    error: string;
-  }>({ key: "", plans: [], error: "" });
-  const [reload, setReload] = useState(0);
+  const { updateWallet } = useAuth();
   const params = useLocalSearchParams<{
     phone?: string;
     operator?: string;
@@ -28,41 +24,69 @@ export default function PrepaidPlansScreen() {
     circle?: string;
   }>();
 
+  const [walletError, setWalletError] = useState("");
+  const [catalog, setCatalog] = useState<{
+    key: string;
+    circleCode?: string;
+    plans: PrepaidPlan[];
+    error: string;
+  }>({ key: "", plans: [], error: "" });
+  const [reload, setReload] = useState(0);
+  const [category, setCategory] = useState<PlanCategoryId>("popular");
+  const [query, setQuery] = useState("");
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadWallet() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) updateWallet(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted) setWalletError(errorMessage(error));
+      }
+    }
+    void loadWallet();
+    return () => controller.abort();
+  }, [updateWallet]);
+
   const phone = params.phone ?? "";
   const operatorId = (params.operator ?? "jio").toLowerCase();
   const operatorName = params.operatorName ?? "Jio";
   const circle = params.circle ?? "West Bengal";
 
-  const [category, setCategory] = useState<PlanCategoryId>("popular");
-  const [query, setQuery] = useState("");
-  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
-
   const requestIdentity = `${operatorId}:${circle}:${reload}`;
   const loading = catalog.key !== requestIdentity;
   const loadError = catalog.key === requestIdentity ? catalog.error : "";
   useEffect(() => {
-    let active = true;
-    void (async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadPlans() {
       try {
         const [operators, circles] = await Promise.all([
-          api.request<ApiOperator[]>("operators?service=prepaid"),
-          api.request<ApiCircle[]>("circles"),
+          api.get<Envelope<ApiOperator[]>>("/operators?service=prepaid", { signal }),
+          api.get<Envelope<ApiCircle[]>>("/circles", { signal }),
         ]);
-        const operator = operators.data.find((o) => o.code === operatorId);
-        const selectedCircle = circles.data.find(
-          (c) => c.name === circle || c.code === circle,
+        if (signal.aborted) return;
+
+        const operator = operators.data.data.find((item) => item.code === operatorId);
+        const selectedCircle = circles.data.data.find(
+          (item) => item.name === circle || item.code === circle,
         );
         if (!operator || !selectedCircle)
           throw new Error("This operator or circle is unavailable.");
-        const plans = await api.request<ApiPlan[]>(
-          `plans?operator_id=${operator.id}&circle_id=${selectedCircle.id}&limit=100`,
+        const plans = await api.get<Envelope<ApiPlan[]>>(
+          `/plans?operator_id=${operator.id}&circle_id=${selectedCircle.id}&limit=100`,
+          { signal },
         );
-        if (active)
+        if (!signal.aborted)
           setCatalog({
             key: requestIdentity,
             circleCode: selectedCircle.code,
             error: "",
-            plans: plans.data.map((p) => ({
+            plans: plans.data.data.map((p) => ({
               id: p.id,
               amount: Number(p.amount),
               category: p.category as PlanCategoryId,
@@ -73,38 +97,30 @@ export default function PrepaidPlansScreen() {
             })),
           });
       } catch (error) {
-        if (active)
+        if (!signal.aborted)
           setCatalog({
             key: requestIdentity,
             plans: [],
             error: errorMessage(error),
           });
       }
-    })();
-    return () => {
-      active = false;
-    };
+    }
+
+    void loadPlans();
+    return () => controller.abort();
   }, [operatorId, circle, requestIdentity]);
-  const availablePlans = useMemo(
-    () => (catalog.key === requestIdentity ? catalog.plans : []),
-    [catalog, requestIdentity],
-  );
-
-  const filteredPlans = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return availablePlans.filter((plan) => {
-      const matchesCategory = plan.category === category;
-      if (!matchesCategory) return false;
-      if (!normalizedQuery) return true;
-
-      return (
-        String(plan.amount).includes(normalizedQuery) ||
-        plan.data.toLowerCase().includes(normalizedQuery) ||
-        plan.validity.toLowerCase().includes(normalizedQuery) ||
-        plan.description.toLowerCase().includes(normalizedQuery)
-      );
-    });
-  }, [category, query, availablePlans]);
+  const availablePlans = catalog.key === requestIdentity ? catalog.plans : [];
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredPlans = availablePlans.filter((plan) => {
+    if (plan.category !== category) return false;
+    if (!normalizedQuery) return true;
+    return (
+      String(plan.amount).includes(normalizedQuery) ||
+      plan.data.toLowerCase().includes(normalizedQuery) ||
+      plan.validity.toLowerCase().includes(normalizedQuery) ||
+      plan.description.toLowerCase().includes(normalizedQuery)
+    );
+  });
 
   const selectedPlan = availablePlans.find(
     (plan) => plan.id === selectedPlanId,
@@ -137,11 +153,12 @@ export default function PrepaidPlansScreen() {
             onPress={() => router.back()}
             className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
           >
-            <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+            <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
           </Pressable>
           <WalletBalanceBar />
         </View>
 
+        {walletError ? <Text className="text-sm text-danger">{walletError}</Text> : null}
         <PageHeading
           eyebrow="RECHARGING FOR"
           title={phone ? `${phone}` : "Mobile number"}
@@ -149,13 +166,13 @@ export default function PrepaidPlansScreen() {
         />
 
         <View className="min-h-14 flex-row items-center gap-3 rounded-xl border border-gray-300 bg-white px-3.5">
-          <MaterialIcons name="search" size={25} color="#68788F" />
+          <MaterialIcons name="search" size={25} color={colors.secondaryText} />
           <TextInput
             accessibilityLabel="Search recharge plans"
             value={query}
             onChangeText={setQuery}
             placeholder="Search by amount or data"
-            placeholderTextColor="#8A98AB"
+            placeholderTextColor={colors.placeholder}
             keyboardType="default"
             className="min-h-14 flex-1 p-0 text-md text-ink"
             returnKeyType="search"
@@ -166,7 +183,7 @@ export default function PrepaidPlansScreen() {
               accessibilityLabel="Clear search"
               onPress={() => setQuery("")}
             >
-              <MaterialIcons name="close" size={20} color="#68788F" />
+              <MaterialIcons name="close" size={20} color={colors.secondaryText} />
             </Pressable>
           ) : null}
         </View>
@@ -288,7 +305,7 @@ export default function PrepaidPlansScreen() {
 
           {!loading && !loadError && filteredPlans.length === 0 ? (
             <View className="items-center gap-2 rounded-xl border border-gray-300 bg-white px-5 py-10">
-              <MaterialIcons name="search-off" size={28} color="#68788F" />
+              <MaterialIcons name="search-off" size={28} color={colors.secondaryText} />
               <Text className="text-base font-bold text-ink">
                 No plans found
               </Text>

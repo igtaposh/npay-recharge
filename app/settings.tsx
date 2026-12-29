@@ -1,48 +1,85 @@
+import { colors } from "@/constants/colors";
+import type { Wallet } from "../data/api-types";
 import { WalletBalanceBar } from "@/components/wallet-balance-bar";
 import Ionicons from "@react-native-vector-icons/ionicons/static";
 import MaterialIcons from "@react-native-vector-icons/material-icons/static";
 import { Link, useRouter } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
-import { useRecharge } from "../components/recharge-context";
+import { useAuth } from "../context/AuthContext";
 import { Page, PageHeading } from "../components/ui";
-import { errorMessage } from "../data/api";
+import { useEffect, useRef, useState } from "react";
+import { api, errorMessage, type Envelope } from "../api/baseAPI";
 
 const settings = [
   {
     title: "Profile",
+    route: "/profile",
     detail: "View your informations",
     icon: <Ionicons name="person" size={20} />,
   },
-  // {
-  //   title: "Notifications",
-  //   detail: "Recharge reminders and offers",
-  //   icon: <Ionicons name="notifications" size={20} />,
-  // },
   {
     title: "Privacy & security",
+    route: "/privacy",
     detail: "Manage your security preferences",
     icon: <Ionicons name="lock-closed" size={20} />,
   },
-  // {
-  //   title: "Language",
-  //   detail: "English",
-  //   icon: <Ionicons name="language-sharp" size={20} />,
-  // },
   {
     title: "Commissions",
+    route: "/commissions",
     detail: "Company-wise commission rates",
     icon: <Ionicons name="podium" size={20} />,
   },
   {
     title: "Developer",
+    route: "/developer",
     detail: "About the developer",
     icon: <Ionicons name="information-circle" size={25} />,
   },
-];
+] as const;
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { signOut } = useRecharge();
+  const { clearSession, updateWallet } = useAuth();
+
+  const [signingOut, setSigningOut] = useState(false);
+  const [walletError, setWalletError] = useState("");
+
+  const signingOutNow = useRef(false);
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadWallet() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) updateWallet(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted) setWalletError(errorMessage(error));
+      }
+    }
+    void loadWallet();
+    return () => controller.abort();
+  }, [updateWallet]);
+
+  async function handleLogout() {
+    if (signingOutNow.current) return;
+    signingOutNow.current = true;
+    setSigningOut(true);
+    try {
+      await api.post("/logout");
+    } catch {
+      // Local sign-out still works when the server is unreachable.
+    } finally {
+      try {
+        await clearSession();
+      } catch (error) {
+        Alert.alert("Could not remove saved session", errorMessage(error));
+      } finally {
+        signingOutNow.current = false;
+        setSigningOut(false);
+      }
+    }
+  }
 
   return (
     <Page>
@@ -53,33 +90,22 @@ export default function SettingsScreen() {
           onPress={() => router.back()}
           className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
         >
-          <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+          <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
         </Pressable>
         <WalletBalanceBar />
       </View>
+      {walletError ? <Text className="text-sm text-danger">{walletError}</Text> : null}
       <PageHeading
         eyebrow="PREFERENCES"
         title="Settings"
         subtitle="Make NPay work the way you like."
       />
       <View className="rounded-xl border border-gray-300 bg-white px-4">
-        {settings.map((item, index) => (
+        {settings.map((item) => (
           <Pressable
             key={item.title}
             accessibilityRole="button"
-            onPress={() => {
-              if (item.title === "Profile") {
-                router.push("/profile");
-              } else if (item.title === "Privacy & security") {
-                router.push("/privacy");
-              } else if (item.title === "Commissions") {
-                router.push("/commissions");
-              } else if (item.title === "Developer") {
-                router.push("/developer");
-              } else if (index === 3) {
-                router.push("/(tabs)/help");
-              }
-            }}
+            onPress={() => router.push(item.route)}
             className={`flex-row items-center gap-3.5 py-4 `}
           >
             <View className="h-15 w-15 items-center justify-center rounded-[15px] bg-green-light">
@@ -96,11 +122,8 @@ export default function SettingsScreen() {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Log in or switch account"
-        onPress={() => {
-          void signOut().catch((error) =>
-            Alert.alert("Could not sign out", errorMessage(error)),
-          );
-        }}
+        disabled={signingOut}
+        onPress={handleLogout}
         className="mt-1 flex-row items-center gap-3.5 rounded-xl border border-gray-300 bg-white p-4"
       >
         <View className="h-15 w-15 items-center justify-center rounded-xl bg-green-light">

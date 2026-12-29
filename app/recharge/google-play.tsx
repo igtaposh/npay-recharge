@@ -1,23 +1,57 @@
+import { colors } from "@/constants/colors";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import type { Wallet } from "../../data/api-types";
 import { WalletBalanceBar } from "@/components/wallet-balance-bar";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
-import { useRecharge } from "../../components/recharge-context";
+import { useAuth } from "../../context/AuthContext";
 import { Button, Card, Page, PageHeading } from "../../components/ui";
-import {
-  MAX_GIFT_AMOUNT,
-  MIN_GIFT_AMOUNT,
-  googlePlaySuggestions,
-} from "../../data/google-play";
 
+type GooglePlaySuggestion = {
+  amount: number;
+  tag: string;
+};
+
+const googlePlaySuggestions: GooglePlaySuggestion[] = [
+  { amount: 100, tag: "Starter" },
+  { amount: 250, tag: "Quick pick" },
+  { amount: 500, tag: "Popular" },
+  { amount: 750, tag: "Games" },
+  { amount: 1000, tag: "Best value" },
+  { amount: 1500, tag: "Binge" },
+];
+
+const MIN_GIFT_AMOUNT = 100;
+const MAX_GIFT_AMOUNT = 10000;
 
 export default function GooglePlayScreen() {
   const router = useRouter();
-  const { balance } = useRecharge();
+  const { balance, updateWallet } = useAuth();
+
   const [amount, setAmount] = useState("");
   const [amountFocused, setAmountFocused] = useState(false);
   const [error, setError] = useState({ name: "", msg: "" });
+  const [walletLoading, setWalletLoading] = useState(true);
+  const [walletError, setWalletError] = useState("");
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadWallet() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) updateWallet(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted) setWalletError(errorMessage(error));
+      } finally {
+        if (!controller.signal.aborted) setWalletLoading(false);
+      }
+    }
+    void loadWallet();
+    return () => controller.abort();
+  }, [updateWallet]);
 
   const parsedAmount = Number(amount);
   const isAmountChosen = amount !== "";
@@ -51,7 +85,7 @@ export default function GooglePlayScreen() {
       return;
     }
 
-    if (parsedAmount > balance) {
+    if (!walletError && parsedAmount > balance) {
       setError({
         name: "amount",
         msg: "Your retailer wallet balance is too low.",
@@ -69,6 +103,13 @@ export default function GooglePlayScreen() {
     });
   }
 
+  let amountBorder = "border-gray-300";
+  if (error.name === "amount") {
+    amountBorder = "border-danger";
+  } else if (amountFocused) {
+    amountBorder = "border-green";
+  }
+
   return (
     <Page>
       <View className="flex-row items-center justify-between">
@@ -78,7 +119,7 @@ export default function GooglePlayScreen() {
           onPress={() => router.back()}
           className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
         >
-          <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+          <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
         </Pressable>
         <WalletBalanceBar />
       </View>
@@ -123,13 +164,7 @@ export default function GooglePlayScreen() {
           </Text>
         </View>
         <View
-          className={`min-h-17 flex-row items-center gap-3 rounded-xl border bg-white px-2 ${
-            error.name === "amount"
-              ? "border-danger"
-              : amountFocused
-                ? "border-green"
-                : "border-gray-300"
-          }`}
+          className={`min-h-17 flex-row items-center gap-3 rounded-xl border bg-white px-2 ${amountBorder}`}
         >
           <View className="p-2">
             <Text className="ml-1 text-xl font-bold text-ink">₹</Text>
@@ -146,7 +181,7 @@ export default function GooglePlayScreen() {
             onFocus={() => setAmountFocused(true)}
             onBlur={() => setAmountFocused(false)}
             placeholder="Enter amount"
-            placeholderTextColor="#8A98AB"
+            placeholderTextColor={colors.placeholder}
             keyboardType="number-pad"
             maxLength={5}
             returnKeyType="done"
@@ -162,7 +197,7 @@ export default function GooglePlayScreen() {
               }}
               className="h-10 w-10 items-center justify-center"
             >
-              <MaterialIcons name="cancel" size={20} color="#8A98AB" />
+              <MaterialIcons name="cancel" size={20} color={colors.placeholder} />
             </Pressable>
           ) : null}
         </View>
@@ -222,8 +257,9 @@ export default function GooglePlayScreen() {
         </View>
       </View>
 
+      {walletError ? <Text className="text-sm text-danger">{walletError}</Text> : null}
       <Button
-        disabled={!isAmountChosen}
+        disabled={!isAmountChosen || walletLoading}
         label={
           isAmountChosen
             ? `Pay ₹${Number(amount).toLocaleString("en-IN")}`

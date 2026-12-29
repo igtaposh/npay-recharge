@@ -1,12 +1,12 @@
-import { errorMessage } from "../../data/api";
-import type { ApiTransaction } from "../../data/api-types";
+import { colors } from "@/constants/colors";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import { toReceipt, toTransaction, type ApiTransaction, type RetailerTransaction } from "../../data/api-types";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import type { ImageSourcePropType } from "react-native";
 import { Alert, Image, Platform, Pressable, Text, View } from "react-native";
-import { useRecharge } from "../../components/recharge-context";
 import { Button, Card, Page, PageHeading } from "../../components/ui";
 
 const googlePlayLogo = require("../../assets/company-logos/google-play.png");
@@ -14,29 +14,37 @@ const googlePlayLogo = require("../../assets/company-logos/google-play.png");
 export default function TransactionDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { transactions, getTransaction } = useRecharge();
+
   const [loaded, setLoaded] = useState<ApiTransaction | null>(null);
   const [revision, setRevision] = useState(0);
   const [settled, setSettled] = useState(false);
-  const detail = loaded?.id === id ? loaded : null;
-  const transaction = detail
-    ? { ...detail, amount: Number(detail.amount), date: new Date(detail.created_at).toLocaleString() }
-    : transactions.find((item) => item.id === id);
-  const redeemCode = detail?.status === "Successful" ? detail.redemption_code : null;
   const [codeCopied, setCodeCopied] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void getTransaction(id).then((row) => {
-      if (active) setLoaded(row);
-    }).catch((error) => {
-      if (active) Alert.alert("Transaction", errorMessage(error));
-    }).finally(() => {
-      if (active) setSettled(true);
-    });
-    return () => { active = false; };
-  }, [id, revision, getTransaction]);
 
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const detail = loaded?.id === id ? loaded : null;
+  const transaction = detail ? toTransaction(detail) : null;
+  const redeemCode = detail?.status === "Successful" ? detail.redemption_code : null;
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadTransaction() {
+      try {
+        const response = await api.get<Envelope<RetailerTransaction>>(
+          `/transactions/${encodeURIComponent(id)}`,
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) setLoaded(toReceipt(response.data.data));
+      } catch (error) {
+        if (!controller.signal.aborted) Alert.alert("Transaction", errorMessage(error));
+      } finally {
+        if (!controller.signal.aborted) setSettled(true);
+      }
+    }
+    void loadTransaction();
+    return () => controller.abort();
+  }, [id, revision]);
 
   useEffect(() => {
     return () => {
@@ -80,6 +88,15 @@ export default function TransactionDetailsScreen() {
   const isWalletCredit = transaction.category === "wallet";
   const companyLogo = getCompanyLogo(transaction.title, transaction.subtitle);
   const amountPrefix = isWalletCredit ? "+" : "−";
+  let statusBackground = "bg-[#FFF3DB]";
+  let statusText = "text-[#A36812]";
+  if (transaction.status === "Successful") {
+    statusBackground = "bg-green-light";
+    statusText = "text-green";
+  } else if (transaction.status === "Failed") {
+    statusBackground = "bg-[#FDEBEE]";
+    statusText = "text-danger";
+  }
 
   return (
     <Page>
@@ -89,7 +106,7 @@ export default function TransactionDetailsScreen() {
         onPress={() => router.back()}
         className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
       >
-        <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+        <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
       </Pressable>
       <PageHeading
         eyebrow="TRANSACTION DETAILS"
@@ -100,20 +117,22 @@ export default function TransactionDetailsScreen() {
         <View
           className={`h-16 w-16 items-center justify-center rounded-[22px] ${isWalletCredit ? "bg-green-light" : "bg-[#EEF4FF]"}`}
         >
-          {isWalletCredit ? (
+          {isWalletCredit && (
             <MaterialIcons
               name="account-balance-wallet"
               size={30}
-              color="#168A73"
+              color={colors.success}
             />
-          ) : companyLogo ? (
+          )}
+          {!isWalletCredit && companyLogo && (
             <Image
               accessibilityLabel={`${transaction.title} logo`}
               source={companyLogo}
               style={{ width: 40, height: 40, resizeMode: "contain" }}
             />
-          ) : (
-            <MaterialIcons name="receipt-long" size={30} color="#0550DD" />
+          )}
+          {!isWalletCredit && !companyLogo && (
+            <MaterialIcons name="receipt-long" size={30} color={colors.primary} />
           )}
         </View>
         <Text className="text-center text-[17px] font-bold text-ink">
@@ -124,24 +143,8 @@ export default function TransactionDetailsScreen() {
         >
           {amountPrefix} ₹{transaction.amount.toLocaleString("en-IN")}
         </Text>
-        <View
-          className={`rounded-full px-3 py-1.5 ${
-            transaction.status === "Successful"
-              ? "bg-green-light"
-              : transaction.status === "Failed"
-                ? "bg-[#FDEBEE]"
-                : "bg-[#FFF3DB]"
-          }`}
-        >
-          <Text
-            className={`text-xs font-bold ${
-              transaction.status === "Successful"
-                ? "text-green"
-                : transaction.status === "Failed"
-                  ? "text-danger"
-                  : "text-[#A36812]"
-            }`}
-          >
+        <View className={`rounded-full px-3 py-1.5 ${statusBackground}`}>
+          <Text className={`text-xs font-bold ${statusText}`}>
             {transaction.status}
           </Text>
         </View>
@@ -207,7 +210,7 @@ export default function TransactionDetailsScreen() {
             <MaterialIcons
               name={codeCopied ? "check" : "content-copy"}
               size={18}
-              color={codeCopied ? "#0550DD" : "#FFFFFF"}
+              color={codeCopied ? colors.primary : "#FFFFFF"}
             />
             <Text
               className={`text-sm font-bold ${
@@ -228,16 +231,22 @@ export default function TransactionDetailsScreen() {
       {transaction.status === "Pending" ? <Button label="Refresh status" onPress={() => setRevision((value) => value + 1)} /> : null}
       {transaction.provider_message ? <Text className="text-muted">{transaction.provider_message}</Text> : null}
       <Card className="gap-0">
-        <DetailRow
-          label="Transaction type"
-          value={isWalletCredit ? "Wallet credit" : "Recharge payment"}
-        />
-        <DetailRow
-          label={isWalletCredit ? "Paid using" : "Paid from"}
-          value={isWalletCredit ? "UPI" : "NPay wallet"}
-        />
-        <DetailRow label="Date & time" value={transaction.date} />
-        <DetailRow label="Transaction ID" value={`NP-${transaction.id}`} last />
+        {[
+          ["Transaction type", isWalletCredit ? "Wallet credit" : "Recharge payment"],
+          [isWalletCredit ? "Paid using" : "Paid from", isWalletCredit ? "UPI" : "NPay wallet"],
+          ["Date & time", transaction.date],
+          ["Transaction ID", `NP-${transaction.id}`],
+        ].map(([label, value], index) => (
+          <View
+            key={label}
+            className={`flex-row items-start justify-between gap-4 py-4 ${index === 3 ? "" : "border-b border-gray-300"}`}
+          >
+            <Text className="flex-1 text-[13px] text-muted">{label}</Text>
+            <Text className="max-w-[62%] text-right text-[13px] font-semibold text-ink">
+              {value}
+            </Text>
+          </View>
+        ))}
       </Card>
     </Page>
   );
@@ -275,25 +284,4 @@ function getCompanyLogo(
   }
 
   return null;
-}
-
-function DetailRow({
-  label,
-  value,
-  last = false,
-}: {
-  label: string;
-  value: string;
-  last?: boolean;
-}) {
-  return (
-    <View
-      className={`flex-row items-start justify-between gap-4 py-4 ${last ? "" : "border-b border-gray-300"}`}
-    >
-      <Text className="flex-1 text-[13px] text-muted">{label}</Text>
-      <Text className="max-w-[62%] text-right text-[13px] font-semibold text-ink">
-        {value}
-      </Text>
-    </View>
-  );
 }

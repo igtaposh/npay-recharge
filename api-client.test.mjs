@@ -1,85 +1,115 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import axios from "axios";
 import ts from "typescript";
+
 const source = ts.transpileModule(
-  readFileSync(new URL("./data/api-client.ts", import.meta.url), "utf8"),
-  {
-    compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2022,
-    },
-  },
+  readFileSync(new URL("./api/baseAPI.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
-const { createApiClient } = await import(
-  `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
-);
-function mockApi(t) {
-  const original = globalThis.fetch;
-  const calls = [];
-  const responses = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url, init });
-    return responses.shift();
+
+function loadApi(platform = "android", baseURL = "http://localhost:3000/api/retailer") {
+  const exports = {};
+  const loadPackage = (name) => {
+    if (name === "expo-constants") return {};
+    if (name === "react-native") return { Platform: { OS: platform } };
+    if (name === "axios") return axios;
+    throw new Error(`Unexpected import ${name}`);
   };
-  t.after(() => { globalThis.fetch = original; });
+  new Function("exports", "require", "__DEV__", "process", source)(
+    exports, loadPackage, false, { env: { EXPO_PUBLIC_API_URL: baseURL } },
+  );
+  const calls = [];
+  let response;
+  exports.api.defaults.adapter = async (config) => {
+    calls.push(config);
+    if (!response) throw new axios.AxiosError("offline", "ERR_NETWORK", config);
+    const result = { config, headers: {}, ...response };
+    if (!config.validateStatus(result.status)) {
+      throw new axios.AxiosError("HTTP error", "ERR_BAD_REQUEST", config, {}, result);
+    }
+    return result;
+  };
   return {
+    ...exports,
     calls,
-    reply(status, body) {
-      responses.push(new Response(JSON.stringify(body), { status }));
+    reply(status, data) {
+      response = { status, data };
     },
   };
 }
 
-test("phone login, profile and logout use the retailer session cookie", async (t) => {
-  const mock = mockApi(t);
-  mock.reply(200, { success: true, data: {} });
-  mock.reply(200, { success: true, data: { name: "Retailer" } });
-  mock.reply(200, { success: true });
-  const client = createApiClient("http://localhost:3000/api/retailer/");
-  await client.request("login", { phone: "9999900002", password: "fixture" }, { public: true });
-  assert.equal((await client.request("profile")).data.name, "Retailer");
-  await client.request("logout", {});
-  assert.deepEqual(mock.calls.map(({ url, init }) => [new URL(url).pathname, init.method, init.credentials]), [
-    ["/api/retailer/login", "POST", "include"],
-    ["/api/retailer/profile", "GET", "include"],
-    ["/api/retailer/logout", "POST", "include"],
-  ]);
-  assert.deepEqual(JSON.parse(mock.calls[0].init.body), { phone: "9999900002", password: "fixture" });
+test("native login uses the retailer JWT contract; protected requests send Bearer auth", async () => {
+  const { api, calls, reply } = loadApi();
+  reply(200, { success: true, data: { token: "fixture" } });
+  const login = await api.post("/login", {
+    phone: "9999900002", password: "fixture-password", session_transport: "bearer",
+  });
+  assert.equal(calls[0].withCredentials, false);
+  assert.equal(calls[0].headers.get("Authorization"), undefined);
+  assert.equal(JSON.parse(calls[0].data).session_transport, "bearer");
+  api.defaults.headers.common.Authorization = `Bearer ${login.data.data.token}`;
+  reply(200, { success: true, data: { name: "Retailer" } });
+  assert.equal((await api.get("/profile")).data.data.name, "Retailer");
+  assert.equal(calls[1].headers.get("Authorization"), "Bearer fixture");
 });
 
-test("backend messages survive and only protected 401s clear the local session", async (t) => {
-  const mock = mockApi(t);
-  const client = createApiClient("http://localhost:3000/api/retailer");
-  let cleared = 0;
-  client.onSignedOut(() => { cleared++; });
-  mock.reply(401, { success: false, message: "Invalid phone number or password." });
-  await assert.rejects(client.request("login", {}, { public: true }), { status: 401, message: "Invalid phone number or password." });
-  assert.equal(cleared, 0);
-  mock.reply(403, { success: false, message: "Your phone is not verified." });
-  await assert.rejects(client.request("wallet"), { status: 403 });
-  assert.equal(cleared, 0);
-  mock.reply(401, { success: false, message: "Authentication required." });
-  await assert.rejects(client.request("profile"), { status: 401 });
-  assert.equal(cleared, 1);
+test("web keeps the cookie flow and retailer query parameters", async () => {
+  const { api, calls, reply } = loadApi("web");
+  reply(200, { success: true, data: [] });
+  await api.get("/wallet/ledger?page=2");
+  assert.equal(calls[0].baseURL, "http://localhost:3000/api/retailer");
+  assert.equal(calls[0].url, "/wallet/ledger?page=2");
+  assert.equal(calls[0].withCredentials, true);
+  assert.equal(calls[0].headers.get("Authorization"), undefined);
 });
 
-test("retailer routes retain filters and reject unrelated or unsupported calls", async (t) => {
-  const mock = mockApi(t);
-  const client = createApiClient("http://localhost:3000/api/retailer");
-  mock.reply(200, { success: true, data: [] });
-  await client.request("wallet/ledger?page=2");
-  assert.equal(new URL(mock.calls[0].url).search, "?page=2");
-  for (const path of ["../admin", "wallet/topups", "transactions/123/gift-code", "refresh"]) {
-    await assert.rejects(client.request(path), { status: 0 });
+test("only backend session errors are classified as expiration", async () => {
+  const { api, reply, isExpiredSession } = loadApi();
+  for (const [status, message, expires] of [
+    [401, "Invalid phone number or password.", false],
+    [401, "Incorrect current password.", false],
+    [401, "Your session has expired. Please log in again.", true],
+    [401, "Invalid or expired token.", true],
+    [401, "Authentication required.", true],
+    [403, "Your phone is not verified.", false],
+    [409, "Insufficient wallet balance.", false],
+    [503, "API unavailable.", false],
+  ]) {
+    reply(status, { success: false, message });
+    await assert.rejects(api.get("/profile"), (error) => {
+      assert.equal(error.message, message);
+      assert.equal(error.status, status);
+      assert.equal(isExpiredSession(error), expires);
+      return true;
+    });
   }
-  assert.equal(mock.calls.length, 1);
 });
 
-test("password reset uses the API's top-level verification value", async (t) => {
-  const mock = mockApi(t);
-  const client = createApiClient("http://localhost:3000/api/retailer");
-  mock.reply(200, { success: true, encrypted_email: "reset-proof" });
-  const result = await client.request("verify-reset-otp", { email: "retailer@example.test", otp: "123456" }, { public: true });
-  assert.equal(result.encrypted_email, "reset-proof");
+test("a network failure does not invalidate the session or retry a recharge", async () => {
+  const { api, calls, isExpiredSession } = loadApi();
+  await assert.rejects(api.post("/transactions", { idempotency_key: "fixture" }), (error) => {
+    assert.equal(error.status, 0);
+    assert.equal(isExpiredSession(error), false);
+    return true;
+  });
+  assert.equal(calls.length, 1);
+});
+
+test("password reset keeps the top-level verification proof", async () => {
+  const { api, reply } = loadApi();
+  reply(200, { success: true, encrypted_email: "reset-proof" });
+  const response = await api.post("/verify-reset-otp", { email: "retailer@example.test", otp: "123456" });
+  assert.equal(response.data.encrypted_email, "reset-proof");
+});
+
+test("missing base URL and invalid response envelopes fail clearly", async () => {
+  const missingApi = loadApi("android", "");
+  await assert.rejects(missingApi.api.get("/profile"), { message: "The API address is not configured." });
+  assert.equal(missingApi.calls.length, 0);
+
+  const { api, reply } = loadApi();
+  reply(200, "<html>not the retailer API</html>");
+  await assert.rejects(api.get("/profile"), { message: "The server returned an invalid response." });
 });

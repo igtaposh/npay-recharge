@@ -1,8 +1,10 @@
-import { useMemo, type ReactNode } from "react";
+import { colors } from "@/constants/colors";
+import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import BottomSheet, {
   BottomSheetBackdrop,
+  type BottomSheetBackdropProps,
   BottomSheetScrollView,
 } from "@gorhom/bottom-sheet";
 import { Easing } from "react-native-reanimated";
@@ -17,26 +19,28 @@ interface CustomBottomSheetProps {
   backgroundColor?: string;
 }
 
+const defaultSnapPoints = ["70%", "85%"];
+
 export default function CustomBottomSheet({
   visible,
   onClose,
   children,
   title,
-  snapPoints: points = ["70%", "85%"],
+  snapPoints = defaultSnapPoints,
   enablePanDownToClose = true,
-  backgroundColor = "#f5f7fb",
+  backgroundColor = colors.canvas,
 }: CustomBottomSheetProps) {
-  const snapPoints = useMemo(() => points, [points]);
-
-  const renderBackdrop = (props: any) => (
-    <BottomSheetBackdrop
-      {...props}
-      appearsOnIndex={0}
-      disappearsOnIndex={-1}
-      opacity={0.5}
-      pressBehavior="close"
-    />
-  );
+  function renderBackdrop(props: BottomSheetBackdropProps) {
+    return (
+      <BottomSheetBackdrop
+        {...props}
+        appearsOnIndex={0}
+        disappearsOnIndex={-1}
+        opacity={0.5}
+        pressBehavior="close"
+      />
+    );
+  }
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>

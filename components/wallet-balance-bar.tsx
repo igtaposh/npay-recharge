@@ -1,11 +1,12 @@
+import { colors } from "@/constants/colors";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useRouter } from "expo-router";
 import { Pressable, Text, View } from "react-native";
-import { useRecharge } from "./recharge-context";
+import { useAuth } from "../context/AuthContext";
 
 export function WalletBalanceBar() {
   const router = useRouter();
-  const { balance } = useRecharge();
+  const { balance } = useAuth();
 
   return (
     <View className="flex flex-row">
@@ -21,7 +22,7 @@ export function WalletBalanceBar() {
           <MaterialIcons
             name="account-balance-wallet"
             size={18}
-            color="#0550DD"
+            color={colors.primary}
           />
         </View>
         <Text className="text-md  font-extrabold tracking-[-0.2px] text-ink">

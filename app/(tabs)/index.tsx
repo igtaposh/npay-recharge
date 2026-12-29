@@ -1,12 +1,14 @@
+import { colors } from "@/constants/colors";
 import Ionicons from "@react-native-vector-icons/ionicons/static";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
-import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
-import { useRecharge } from "../../components/recharge-context";
+import { useAuth } from "../../context/AuthContext";
 import { TransactionRow } from "../../components/transaction-row";
 import { Page, SectionTitle } from "../../components/ui";
-import { errorMessage } from "../../data/api";
+import { api, errorMessage, type Envelope } from "../../api/baseAPI";
+import { toReceipt, toTransaction, type RetailerTransaction, type Transaction, type Wallet } from "../../data/api-types";
 
 const services = [
   {
@@ -16,7 +18,7 @@ const services = [
     accent: "bolt",
     href: "/recharge/prepaid",
     tint: "#1761DF",
-    surface: "#EAF1FF",
+    surface: colors.primarySurface,
   },
   {
     title: "DTH",
@@ -33,15 +35,50 @@ const services = [
     icon: "redeem",
     accent: "auto-awesome",
     href: "/recharge/google-play",
-    tint: "#7157C8",
+    tint: colors.gift,
     surface: "#F0EDFF",
   },
 ] as const;
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { account, balance, transactions, refreshBalance } = useRecharge();
+  const { account, balance, updateWallet } = useAuth();
+
   const [showBalance, setShowBalance] = useState(true);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [activityError, setActivityError] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    async function loadWallet() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) updateWallet(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted && refreshVersion > 0) {
+          Alert.alert("Refresh failed", errorMessage(error));
+        }
+      }
+    }
+    async function loadRecentActivity() {
+      try {
+        const response = await api.get<Envelope<RetailerTransaction[]>>("/transactions?limit=100", {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setTransactions(response.data.data.map((transaction) => toTransaction(toReceipt(transaction))));
+          setActivityError("");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setActivityError(errorMessage(error));
+      }
+    }
+    void loadWallet();
+    void loadRecentActivity();
+    return () => controller.abort();
+  }, [updateWallet, refreshVersion]));
 
   return (
     <Page>
@@ -98,11 +135,7 @@ export default function HomeScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Refresh wallet balance"
-          onPress={() => {
-            void refreshBalance().catch((error) =>
-              Alert.alert("Refresh failed", errorMessage(error)),
-            );
-          }}
+          onPress={() => setRefreshVersion((version) => version + 1)}
           className="h-10 w-10 items-center justify-center rounded-[14px] bg-white/15"
         >
           <Ionicons name="refresh" color="white" size={20} />
@@ -140,7 +173,7 @@ export default function HomeScreen() {
           >
             <View
               pointerEvents="none"
-              className="absolute -right-7 -top-6 h-[120px] w-[120px] rounded-full"
+              className="absolute -right-7 -top-6 h-30 w-30 rounded-full"
               style={{ backgroundColor: `${service.tint}12` }}
             />
             <View className="z-10 flex-row items-center justify-between">
@@ -192,11 +225,10 @@ export default function HomeScreen() {
         />
       </View>
       <View className="rounded-xl border border-gray-300 bg-white px-4">
-        {transactions
-          ? transactions.map((transaction) => (
-              <TransactionRow key={transaction.id} transaction={transaction} />
-            ))
-          : "No Activity found"}
+        {activityError ? <Text className="py-4 text-sm text-danger">{activityError}</Text> : null}
+        {transactions.map((transaction) => (
+          <TransactionRow key={transaction.id} transaction={transaction} />
+        ))}
       </View>
     </Page>
   );

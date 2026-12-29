@@ -1,8 +1,11 @@
-import { newRequestKey, errorMessage } from "../../data/api";
+import { colors } from "@/constants/colors";
+import { ReceiptDetailRow } from "../../components/receipt-detail-row";
+import { api, ApiError, errorMessage, type Envelope } from "../../api/baseAPI";
+import type { RetailerTransaction, Wallet } from "../../data/api-types";
 import { WalletBalanceBar } from "@/components/wallet-balance-bar";
 import { MaterialIcons } from "@react-native-vector-icons/material-icons/static";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Image,
   Pressable,
@@ -11,7 +14,7 @@ import {
   View,
   type ImageSourcePropType,
 } from "react-native";
-import { useRecharge } from "../../components/recharge-context";
+import { useAuth } from "../../context/AuthContext";
 import { Button, Card, Page, PageHeading } from "../../components/ui";
 import { providerInitials } from "../../data/dth";
 import { prepaidPlans } from "../../data/prepaid-plans";
@@ -28,36 +31,9 @@ const dthLogos: Record<string, ImageSourcePropType> = {
   dishtv: require("../../assets/company-logos/dishtv.png"),
 };
 
-function DetailRow({
-  label,
-  value,
-  last = false,
-  service,
-}: {
-  label: string;
-  value: string;
-  last?: boolean;
-  service?: string;
-}) {
-  return (
-    <View
-      className={`flex-row items-start justify-between gap-4 py-3.5 ${
-        last || service === "google-play" ? "" : "border-b border-gray-300"
-      }`}
-    >
-      <Text className="flex-1 text-[13px] text-muted">{label}</Text>
-      <Text className="max-w-[62%] text-right text-[13px] font-semibold text-ink">
-        {value}
-      </Text>
-    </View>
-  );
-}
-
 export default function ConfirmRechargeScreen() {
   const router = useRouter();
-  const { balance, submitRecharge } = useRecharge();
-  const [busy, setBusy] = useState(false);
-  const [requestKey] = useState(newRequestKey);
+  const { balance, updateWallet } = useAuth();
   const params = useLocalSearchParams<{
     service?: string;
     phone?: string;
@@ -75,6 +51,34 @@ export default function ConfirmRechargeScreen() {
     planName?: string;
   }>();
 
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [requestKey] = useState(
+    () => `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`,
+  );
+  const [walletLoading, setWalletLoading] = useState(true);
+  const [walletError, setWalletError] = useState("");
+  const [submitError, setSubmitError] = useState("");
+
+  const submitting = useRef(false);
+
+  // Load screen data and cancel requests when this view is no longer active.
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadWallet() {
+      try {
+        const response = await api.get<Envelope<Wallet>>("/wallet", { signal: controller.signal });
+        if (!controller.signal.aborted) updateWallet(response.data.data);
+      } catch (error) {
+        if (!controller.signal.aborted) setWalletError(errorMessage(error));
+      } finally {
+        if (!controller.signal.aborted) setWalletLoading(false);
+      }
+    }
+    void loadWallet();
+    return () => controller.abort();
+  }, [updateWallet]);
+
   const service =
     params.service === "dth" || params.service === "google-play"
       ? params.service
@@ -82,13 +86,14 @@ export default function ConfirmRechargeScreen() {
   const phone = typeof params.phone === "string" ? params.phone : "";
   const subscriber =
     typeof params.subscriber === "string" ? params.subscriber : "";
-  const operatorId = service === "google-play" ? "google-play" : (typeof params.operator === "string" ? params.operator : "jio").toLowerCase();
-  const operatorName =
-    typeof params.operatorName === "string"
-      ? params.operatorName
-      : service === "dth"
-        ? "DTH"
-        : "Jio";
+  let operatorId = "jio";
+  if (service === "google-play") {
+    operatorId = "google-play";
+  } else if (typeof params.operator === "string") {
+    operatorId = params.operator.toLowerCase();
+  }
+  let operatorName = service === "dth" ? "DTH" : "Jio";
+  if (typeof params.operatorName === "string") operatorName = params.operatorName;
   const circle =
     typeof params.circle === "string" ? params.circle : "West Bengal";
   const amount = Number(
@@ -99,57 +104,91 @@ export default function ConfirmRechargeScreen() {
     typeof params.customerName === "string" ? params.customerName : "";
   const planName = typeof params.planName === "string" ? params.planName : "";
 
-  const plan = useMemo(
-    () => prepaidPlans.find((item) => item.id === planId) || (params.planData ? {data:params.planData,validity:params.planValidity || ""} : undefined),
-    [planId,params.planData,params.planValidity],
-  );
+  const plan = prepaidPlans.find((item) => item.id === planId);
+  const planSummary = plan ?? (params.planData
+    ? { data: params.planData, validity: params.planValidity || "" }
+    : undefined);
 
   const operatorLogo = operatorLogos[operatorId] ?? operatorLogos.jio;
-  const serviceTitle =
-    service === "prepaid"
-      ? `${operatorName} prepaid`
-      : service === "dth"
-        ? operatorName
-        : "Recharge code";
-  const serviceSubtitle =
-    service === "prepaid"
-      ? `${phone}`
-      : service === "dth"
-        ? subscriber
-        : "Google Play Redeem";
-  const serviceIcon =
-    service === "dth"
-      ? (dthLogos[operatorId] ?? null)
-      : service === "google-play"
-        ? require("../../assets/company-logos/google-play.png")
-        : operatorLogo;
-  const [submitError, setSubmitError] = useState("");
+  let serviceTitle = `${operatorName} prepaid`;
+  let serviceSubtitle = phone;
+  let serviceIcon: ImageSourcePropType | null = operatorLogo;
+  if (service === "dth") {
+    serviceTitle = operatorName;
+    serviceSubtitle = subscriber;
+    serviceIcon = dthLogos[operatorId] ?? null;
+  } else if (service === "google-play") {
+    serviceTitle = "Recharge code";
+    serviceSubtitle = "Google Play Redeem";
+    serviceIcon = require("../../assets/company-logos/google-play.png");
+  }
+
+  // Build the request for the selected service before submitting it once.
+  async function submitRecharge() {
+    const payment = { amount: amount.toFixed(2), idempotency_key: requestKey };
+    if (service === "prepaid") {
+      return api.post<Envelope<RetailerTransaction>>("/transactions", {
+        ...payment,
+        service,
+        operator_code: operatorId,
+        circle_code: params.circleCode || circle,
+        mobile_number: phone,
+      });
+    }
+    if (service === "dth") {
+      return api.post<Envelope<RetailerTransaction>>("/transactions", {
+        ...payment,
+        service,
+        operator_code: operatorId,
+        subscriber_id: subscriber,
+      });
+    }
+    return api.post<Envelope<RetailerTransaction>>("/transactions", {
+      ...payment,
+      service: "google_play",
+      mobile_number: phone || undefined,
+      recipient_email: params.email,
+    });
+  }
 
   async function completeRecharge() {
-    if (busy) return;
+    if (submitting.current || uncertain || walletLoading) return;
 
     if (!Number.isFinite(amount) || amount < 1) {
       setSubmitError("Invalid recharge amount.");
       return;
     }
 
-    if (amount > balance) {
+    if (!walletError && amount > balance) {
       setSubmitError("Wallet balance is too low for this recharge.");
       return;
     }
 
-    setBusy(true);setSubmitError("");
+    submitting.current = true;
+    setBusy(true);
+    setSubmitError("");
     try {
-      const transaction = await submitRecharge({
-        service,
-        amount: amount.toFixed(2),
-        operator: operatorId,
-        ...(service === "prepaid" && { circle: params.circleCode || circle }),
-        recipient: (service === "dth" ? subscriber : phone) || undefined,
-        email: service === "google-play" ? params.email : undefined,
-      }, requestKey);
-      router.replace({pathname:"/recharge/status",params:{transactionId:transaction.id,service,phone,operator:operatorId,operatorName,circle,amount:String(amount),planId,subscriber,customerName,planName}});
-    }catch(error){setSubmitError(errorMessage(error));}finally{setBusy(false);}
+      const response = await submitRecharge();
+      const transaction = response.data.data;
+      if (!transaction?.id) throw new Error("The server did not return a transaction ID.");
+      router.replace({
+        pathname: "/recharge/status",
+        params: { transactionId: transaction.id, service, phone, operator: operatorId,
+          operatorName, circle, amount: String(amount), planId, subscriber, customerName, planName },
+      });
+    } catch (error) {
+      // A lost response can occur after the server has accepted the recharge.
+      if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500 ||
+        (error.status >= 200 && error.status < 300) ||
+        (error.status === 409 && error.message !== "Insufficient wallet balance.")) {
+        setUncertain(true);
+        setSubmitError("Could not confirm the recharge. Check your transaction history before trying again.");
+      } else {
+        setSubmitError(errorMessage(error));
+      }
+      submitting.current = false;
+      setBusy(false);
+    }
   }
 
   return (
@@ -165,10 +204,11 @@ export default function ConfirmRechargeScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Go back"
+              disabled={busy}
               onPress={() => router.back()}
               className="h-11 w-11 items-center justify-center rounded-[15px] border border-line bg-white"
             >
-              <MaterialIcons name="arrow-back" size={22} color="#172B4D" />
+              <MaterialIcons name="arrow-back" size={22} color={colors.primaryText} />
             </Pressable>
             <WalletBalanceBar />
           </View>
@@ -211,7 +251,7 @@ export default function ConfirmRechargeScreen() {
               </View>
             </View>
             {service !== "google-play" && (
-              <DetailRow
+              <ReceiptDetailRow
                 label={
                   service === "prepaid" ? "Mobile number" : "Consumer number"
                 }
@@ -221,13 +261,13 @@ export default function ConfirmRechargeScreen() {
 
             {service === "prepaid" ? (
               <>
-                <DetailRow label="Operator" value={operatorName} />
-                <DetailRow label="Circle" value={circle} />
-                <DetailRow
+                <ReceiptDetailRow label="Operator" value={operatorName} />
+                <ReceiptDetailRow label="Circle" value={circle} />
+                <ReceiptDetailRow
                   label="Plan"
                   value={
-                    plan
-                      ? `${plan.data} · ${plan.validity}`
+                    planSummary
+                      ? `${planSummary.data} · ${planSummary.validity}`
                       : `₹${amount.toLocaleString("en-IN")}`
                   }
                   last
@@ -236,11 +276,11 @@ export default function ConfirmRechargeScreen() {
             ) : null}
             {service === "dth" ? (
               <>
-                <DetailRow label="Provider" value={operatorName} />
+                <ReceiptDetailRow label="Provider" value={operatorName} />
                 {customerName ? (
-                  <DetailRow label="Customer" value={customerName} />
+                  <ReceiptDetailRow label="Customer" value={customerName} />
                 ) : null}
-                <DetailRow
+                <ReceiptDetailRow
                   label="Monthly plan"
                   value={planName || `₹${amount.toLocaleString("en-IN")}`}
                   last
@@ -251,8 +291,12 @@ export default function ConfirmRechargeScreen() {
         </ScrollView>
 
         <View className="gap-3 pt-2">
-          {submitError ? <Text className="text-center text-sm text-danger">{submitError}</Text> : null}
-          <Button label={busy ? "Submitting…" : "Confirm recharge"} disabled={busy} onPress={completeRecharge} />
+          {submitError || walletError ? <Text className="text-center text-sm text-danger">{submitError || walletError}</Text> : null}
+          {uncertain ? (
+            <Button label="View transaction history" onPress={() => router.replace("/(tabs)/history")} />
+          ) : (
+            <Button label={busy ? "Submitting…" : "Confirm recharge"} disabled={busy || walletLoading} onPress={completeRecharge} />
+          )}
           <Text className="text-center text-[11px] leading-4.5 text-muted">
             By using this, you agree to NPay&apos;s Terms &amp; Conditions and
             Privacy Policy.
